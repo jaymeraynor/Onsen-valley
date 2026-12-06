@@ -15,6 +15,8 @@ let ownedYokais = [];
 let unlockedIslands = [0];
 
 // ── 每日登入 & 召喚系統 ─────────────────────────────────────────────
+let offlineElapsedSec = 0, pendingOffline = null;
+const OFFLINE_MAX_SEC = 8 * 3600;
 let lastLoginDate   = null;   // 'Mon Apr 07 2026' (Date.toDateString)
 let loginStreak     = 0;
 let lastFreeDrawDate = null;  // 上次每日免費抽的日期
@@ -370,6 +372,7 @@ function create() {
             try {
                 let data = JSON.parse(savedDataStr);
                 tutorialStep = data.tutorialStep !== undefined ? data.tutorialStep : 0;
+                if (data.lastSaveTime) offlineElapsedSec = Math.min((Date.now() - data.lastSaveTime) / 1000, OFFLINE_MAX_SEC);
                 score = data.score; premiumCoin = data.premiumCoin; playerLevel = data.playerLevel; playerExp = data.playerExp;
                 questStats = data.questStats || { yokaiServed: 0, buildCount: 0, expandCount: 0, decorCount: 0 };
                 currentQuest = data.currentQuest || currentQuest;
@@ -410,6 +413,9 @@ function create() {
                 if (data.activeExpedition) {
                     let e = data.activeExpedition;
                     activeExpedition = { gx: e.gx, gy: e.gy, sx: e.sx, sy: e.sy, dist: e.dist, timeTotal: e.timeTotal, timeLeft: e.timeLeft, rewardAcorn: e.rewardAcorn, rewardGem: e.rewardGem, state: e.state, team: e.team };
+                    // 絕對結束時間；舊存檔由剩餘秒數換算
+                    activeExpedition.endTime = e.expedEndTime || (Date.now() + e.timeLeft * 1000);
+                    if (activeExpedition.state === 'exploring' && Date.now() >= activeExpedition.endTime) { activeExpedition.state = 'done'; activeExpedition.timeLeft = 0; }
                     activeExpedition.marker = selfRef.add.text(e.sx, e.sy-40, activeExpedition.state==='done'?'🎁':'🎒', {fontSize:'24px'}).setOrigin(0.5).setDepth(1600);
                     selfRef.tweens.add({ targets: activeExpedition.marker, y: e.sy-50, yoyo: true, repeat: -1, duration: 600 });
                 }
@@ -491,7 +497,9 @@ function create() {
         isGameLoaded = true;
         updateUI();
         updateHTMLLang();
-        checkDailyLogin();
+        let loginShown = checkDailyLogin();
+        prepareOffline();
+        if (!loginShown) selfRef.time.delayedCall(800, showPendingOffline);
         // Show fixed HTML buttons now that game is ready
         let htmlUi = document.getElementById('html-ui');
         if (htmlUi) htmlUi.style.display = 'block';
@@ -800,22 +808,26 @@ function create() {
     this.time.addEvent({ delay: 1000, loop: true, callback: syncRealTime });
     syncRealTime();
 
-    this.time.addEvent({ delay: 5000, loop: true, callback: () => {
+    function saveGameData(silent) {
         if (!isGameLoaded) return;
-        hShow('hud-save', true);
+        if (!silent) hShow('hud-save', true);
         let saveData = {
-            tutorialStep: tutorialStep,
+            tutorialStep: tutorialStep, lastSaveTime: Date.now(),
             score: score, premiumCoin: premiumCoin, playerLevel: playerLevel, playerExp: playerExp, questStats: questStats, currentQuest: currentQuest, ownedYokais: ownedYokais, unlockedIslands: unlockedIslands, mapSeed: mapSeed, terrainOverrides: terrainOverrides,
             lastLoginDate, loginStreak, lastFreeDrawDate, gachaPity,
             dex: yokaiDatabase.map(y => ({ unlocked: y.unlocked, affection: y.affection })),
             unlockedTiles: (() => { let coords = []; for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) if (mapData[y][x].unlocked) coords.push([x, y]); return coords; })(),
             pools: pools.map(p => ({ x: p.gridX, y: p.gridY, lvl: p.level, state: p.state, timeLeft: p.timeLeft, total: p.totalBuildTime, occ: p.occupants, res: p.reserved, nextLevel: p.nextLevel, max: p.maxOccupants })),
             decors: decors.map(d => ({ id: d.itemId, x: d.gx, y: d.gy, lvl: d.level, isWall: d.isWall })),
-            activeExpedition: activeExpedition ? { gx: activeExpedition.gx, gy: activeExpedition.gy, sx: activeExpedition.sx, sy: activeExpedition.sy, dist: activeExpedition.dist, timeTotal: activeExpedition.timeTotal, timeLeft: activeExpedition.timeLeft, rewardAcorn: activeExpedition.rewardAcorn, rewardGem: activeExpedition.rewardGem, state: activeExpedition.state, team: activeExpedition.team } : null
+            activeExpedition: activeExpedition ? { gx: activeExpedition.gx, gy: activeExpedition.gy, sx: activeExpedition.sx, sy: activeExpedition.sy, dist: activeExpedition.dist, timeTotal: activeExpedition.timeTotal, timeLeft: activeExpedition.timeLeft, expedEndTime: activeExpedition.endTime, rewardAcorn: activeExpedition.rewardAcorn, rewardGem: activeExpedition.rewardGem, state: activeExpedition.state, team: activeExpedition.team } : null
         };
         localStorage.setItem(SAVE_KEY, JSON.stringify(saveData));
-        selfRef.time.delayedCall(1000, () => hShow('hud-save', false));
-    }});
+        if (!silent) selfRef.time.delayedCall(1000, () => hShow('hud-save', false));
+    }
+    this.time.addEvent({ delay: 5000, loop: true, callback: () => saveGameData() });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) saveGameData(true); });
+    window.addEventListener('pagehide', () => saveGameData(true));
+
 
     function showGuideFinger() {
         if (guideFinger) { 
@@ -1099,7 +1111,7 @@ function create() {
             eBtnYes.on('pointerdown', () => {
                 let finalData = updateExpedStats();
                 selectedTeam.forEach(y => { y.state = 'expedition'; });
-                activeExpedition = { gx: clickGx, gy: clickGy, sx: sx, sy: sy, dist: dist, timeTotal: finalData.fTime, timeLeft: finalData.fTime, rewardAcorn: finalData.fAcorn, rewardGem: finalData.fGem, state: 'exploring', team: selectedTeam.map(y=>y.id), marker: selfRef.add.text(sx, sy-40, '🎒', {fontSize:'24px'}).setOrigin(0.5).setDepth(1600) };
+                activeExpedition = { gx: clickGx, gy: clickGy, sx: sx, sy: sy, dist: dist, timeTotal: finalData.fTime, timeLeft: finalData.fTime, endTime: Date.now() + finalData.fTime * 1000, rewardAcorn: finalData.fAcorn, rewardGem: finalData.fGem, state: 'exploring', team: selectedTeam.map(y=>y.id), marker: selfRef.add.text(sx, sy-40, '🎒', {fontSize:'24px'}).setOrigin(0.5).setDepth(1600) };
                 selfRef.tweens.add({ targets: activeExpedition.marker, y: sy-50, yoyo: true, repeat: -1, duration: 600 });
                 hShow('hbtn-exped', true); showFloatingText(selfRef.scale.width/2, selfRef.scale.height/2, `探索隊出發！`, '#a29bfe', '24px', true);
                 closeExpedPanel(); updateUI();
@@ -1441,14 +1453,62 @@ function create() {
     });
     this.time.addEvent({ delay: 1000, loop: true, callback: () => { if(friendCooldown>0){ friendCooldown--; if(friendCooldown<=0) btnFriend.setText('🤝'); else btnFriend.setText(`${friendCooldown}s`); } }});
 
+    // ── 離線收益 ───────────────────────────────────────────────────
+    // 估算公式（elapsedSec 已限制在 8 小時內）：
+    //   一位客人佔用池子約 10 秒（泡湯 5 來回 × 2 × 0.8s = 8s + 走路約 2s）
+    //   每池客人/秒 = maxOccupants / 10；全島客人出生上限 = 1 / 1.5s（spawn tick）
+    //   客人/秒 = min(Σ池子客人/秒, 1/1.5)；收益/客 = getYield(level) × (1 + 環境加成 + SSR 加成)
+    //   離線收益 = 線上估算 × 50% × elapsedSec（沿用線上的加成上限：環境 50%、SSR 60%、合計 90%）
+    function calcOfflineEarnings(elapsedSec) {
+        const CYCLE_SEC = 10, SPAWN_CAP = 1 / 1.5, OFFLINE_RATE = 0.5;
+        let active = pools.filter(p => p.state === 'active');
+        if (active.length === 0) return 0;
+        let ssrBonus = 0;
+        ownedYokais.forEach(y => { if (y.id===0) ssrBonus += 0.15; if (y.id===4) ssrBonus += 0.20; if (y.id===6) ssrBonus += 0.25; });
+        ssrBonus = Math.min(ssrBonus, 0.60);
+        let rawRate = 0, guestRate = 0;
+        active.forEach(p => {
+            let envBonus = 0;
+            decors.forEach(d => {
+                if (Math.max(Math.abs(d.gx - p.gridX), Math.abs(d.gy - p.gridY)) <= 2) {
+                    let def = itemDatabase.find(i => i.id === d.itemId);
+                    if (def) { if (def.type === 'ART') envBonus += 0.05; else if (def.type === 'SPECIAL') envBonus += 0.15; }
+                }
+            });
+            let bonus = Math.min(Math.min(envBonus, 0.50) + ssrBonus, 0.90);
+            let g = p.maxOccupants / CYCLE_SEC;
+            guestRate += g; rawRate += g * Math.floor(getYield(p.level) * (1 + bonus));
+        });
+        let scale = Math.min(1, SPAWN_CAP / guestRate); // 出生速率上限
+        return Math.floor(rawRate * scale * OFFLINE_RATE * elapsedSec);
+    }
+    function prepareOffline() {
+        let sec = offlineElapsedSec; offlineElapsedSec = 0;
+        if (!(sec >= 60)) return; // 小於 60 秒或時鐘倒退
+        let earned = calcOfflineEarnings(sec);
+        if (earned <= 0) return;
+        score += earned; updateUI();
+        pendingOffline = { sec, earned };
+    }
+    function showPendingOffline() {
+        if (!pendingOffline) return;
+        let { sec, earned } = pendingOffline; pendingOffline = null;
+        let set = (id, v) => { let el = document.getElementById(id); if (el) el.textContent = v; };
+        set('offline-modal-title', t('offlineTitle')); set('offline-away-lbl', t('offlineAway')); set('offline-earned-lbl', t('offlineEarned')); set('offline-ok-btn', t('offlineOk'));
+        set('offline-away', `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`);
+        set('offline-earned', earned);
+        document.getElementById('offline-modal').style.display = 'flex';
+    }
+
     // ── 每日登入系統 ───────────────────────────────────────────────
     function checkDailyLogin() {
         let today = new Date().toDateString();
-        if (lastLoginDate === today) return; // 今天已登入
+        if (lastLoginDate === today) return false; // 今天已登入
         let yesterday = new Date(Date.now() - 86400000).toDateString();
         loginStreak = (lastLoginDate === yesterday) ? loginStreak + 1 : 1;
         lastLoginDate = today;
         selfRef.time.delayedCall(800, () => showLoginPanel());
+        return true;
     }
 
     function showLoginPanel() {
@@ -1522,7 +1582,9 @@ function create() {
             if (reward.acorn > 0) showFloatingText(selfRef.scale.width/2, selfRef.scale.height/2, `+${reward.acorn} 🌰`, '#fbc531', '24px', true);
             if (reward.gem > 0)   showFloatingText(selfRef.scale.width/2, selfRef.scale.height/2-40, `+${reward.gem} 💎`, '#81ecec', '24px', true);
             document.getElementById('login-modal').style.display = 'none';
+            showPendingOffline();
         },
+        closeOffline: () => { document.getElementById('offline-modal').style.display = 'none'; },
 
         // 召喚面板
         openGacha: () => {
@@ -1617,7 +1679,7 @@ function update() {
     }
     
     if (activeExpedition && activeExpedition.state === 'exploring') {
-        activeExpedition.timeLeft -= 1/60; 
+        activeExpedition.timeLeft = Math.max(0, (activeExpedition.endTime - Date.now()) / 1000);
         if (activeExpedition.timeLeft <= 0) {
             activeExpedition.state = 'done'; activeExpedition.marker.setText('🎁'); 
             hText('hbtn-exped', '🎁 領獎！');

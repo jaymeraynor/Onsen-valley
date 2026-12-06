@@ -6,7 +6,7 @@
     <title>Onsen Valley | Cozy Idle Sim</title>
     <meta name="description" content="Welcome to Onsen Valley, a cozy Yokai hot spring idle sim. (療癒系妖怪溫泉放置經營遊戲)">
     
-    <link rel="stylesheet" href="css/style.css?v=1.0.45">
+    <link rel="stylesheet" href="css/style.css?v=1.0.46">
     <script src="https://unpkg.com/phaser@3.60.0/dist/phaser.min.js" crossorigin="anonymous"></script>
 </head>
 <body>
@@ -74,6 +74,16 @@
         </div>
     </div>
 
+    <!-- ── 離線收益 Modal ── -->
+    <div id="offline-modal" class="modal-overlay" style="display:none">
+        <div class="modal-panel">
+            <h2 id="offline-modal-title">♨️ 歡迎回來！</h2>
+            <div class="login-streak-line"><span id="offline-away-lbl">離開時間</span>: <strong id="offline-away">0m</strong></div>
+            <div class="login-today-label"><span id="offline-earned-lbl">離線收益</span>: <strong id="offline-earned">0</strong> 🌰</div>
+            <button id="offline-ok-btn" class="hbtn hbtn-green modal-claim-btn" onclick="GameAPI.closeOffline()">👌</button>
+        </div>
+    </div>
+
     <!-- ── 妖怪召喚 Modal ── -->
     <div id="gacha-modal" class="modal-overlay" style="display:none">
         <div class="modal-panel gacha-panel">
@@ -110,8 +120,8 @@
     </script>
 
     <script>if (new URLSearchParams(location.search).get('debug') === '1') { document.getElementById('debug-log').style.display = 'block'; var tb = document.getElementById('hbtn-topup'); if (tb) tb.style.display = ''; }</script>
-    <script src="js/data.js?v=1.0.45"></script>
-    <script src="js/weather.js?v=1.0.45"></script>
-    <script src="js/main.js?v=1.0.45"></script>
+    <script src="js/data.js?v=1.0.46"></script>
+    <script src="js/weather.js?v=1.0.46"></script>
+    <script src="js/main.js?v=1.0.46"></script>
 </body>
 </html>
