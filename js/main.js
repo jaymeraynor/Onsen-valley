@@ -157,6 +157,7 @@ let soundWaterfall, soundDay, soundNight;
 
 function preload() {
     PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.png?v=1.0.49'));
+    if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
     function draw3DTile(key, topColor, leftColor, rightColor, isWater = false) {
