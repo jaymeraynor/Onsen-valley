@@ -134,10 +134,10 @@ function getTileExpandCost(count) { return Math.floor(500 + count * 400); }
 function getCapacity(level) { return Math.floor(1 + level / 3); } 
 
 function findPath(startX, startY, endX, endY, map, size, decors) {
-    let maxSearch = 1500; 
-    let openList = [{x: startX, y: startY, g: 0, h: 0, f: 0, parent: null}], closedList = [];
+    let maxSearch = 4000; 
+    let openList = [{x: startX, y: startY, g: 0, h: 0, f: 0, parent: null}], closedList = [], closedSet = new Set();
     while(openList.length > 0 && closedList.length < maxSearch) {
-        openList.sort((a, b) => a.f - b.f); let current = openList.shift(); closedList.push(current);
+        openList.sort((a, b) => a.f - b.f); let current = openList.shift(); closedList.push(current); closedSet.add(current.y * size + current.x);
         if (current.x === endX && current.y === endY) {
             let path = []; let curr = current;
             while(curr != null) { path.push({x: curr.x, y: curr.y}); curr = curr.parent; }
@@ -152,7 +152,7 @@ function findPath(startX, startY, endX, endY, map, size, decors) {
             if (tile.status !== 0 && !(nx === endX && ny === endY) && tile.status !== -1) continue; 
             let hasWall = decors.some(d => d.gx === nx && d.gy === ny && d.isWall);
             if (hasWall && !(nx === endX && ny === endY)) continue;
-            if (closedList.find(n => n.x === nx && n.y === ny)) continue;
+            if (closedSet.has(ny * size + nx)) continue;
             let g = current.g + 1; let h = Math.abs(nx - endX) + Math.abs(ny - endY); let f = g + h;
             let existing = openList.find(n => n.x === nx && n.y === ny);
             if (existing) { if (g < existing.g) { existing.g = g; existing.f = f; existing.parent = current; } } else { openList.push({x: nx, y: ny, g: g, h: h, f: f, parent: current}); }

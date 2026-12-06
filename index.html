@@ -6,7 +6,7 @@
     <title>Onsen Valley | Cozy Idle Sim</title>
     <meta name="description" content="Welcome to Onsen Valley, a cozy Yokai hot spring idle sim. (療癒系妖怪溫泉放置經營遊戲)">
     
-    <link rel="stylesheet" href="css/style.css?v=1.0.44">
+    <link rel="stylesheet" href="css/style.css?v=1.0.45">
     <script src="https://unpkg.com/phaser@3.60.0/dist/phaser.min.js" crossorigin="anonymous"></script>
 </head>
 <body>
@@ -19,7 +19,7 @@
         <div id="hud-res">
             <div id="hud-score">🌰 <span id="v-score">0</span></div>
             <div id="hud-gems">💎 <span id="v-gems">0</span>
-                <button id="hbtn-topup" class="hbtn hbtn-pink" onclick="GameAPI.topup()">➕</button>
+                <button id="hbtn-topup" class="hbtn hbtn-pink" style="display:none" onclick="GameAPI.topup()">➕</button>
             </div>
         </div>
 
@@ -103,13 +103,15 @@
         window.onerror = function(msg, url, line, col, error) {
             var errStr = error ? error.stack : msg;
             var file = url ? url.substring(url.lastIndexOf('/') + 1) : '未知檔案';
-            document.getElementById('debug-log').innerHTML += '⚠️ 崩潰: ' + errStr + '<br>檔案: ' + file + ' (行 ' + line + ')<br>';
+            console.error(errStr);
+            if (new URLSearchParams(location.search).get('debug') === '1') document.getElementById('debug-log').innerHTML += '⚠️ 崩潰: ' + errStr + '<br>檔案: ' + file + ' (行 ' + line + ')<br>';
             return false;
         };
     </script>
 
-    <script src="js/data.js?v=1.0.44"></script>
-    <script src="js/weather.js?v=1.0.44"></script>
-    <script src="js/main.js?v=1.0.44"></script>
+    <script>if (new URLSearchParams(location.search).get('debug') === '1') { var tb = document.getElementById('hbtn-topup'); if (tb) tb.style.display = ''; }</script>
+    <script src="js/data.js?v=1.0.45"></script>
+    <script src="js/weather.js?v=1.0.45"></script>
+    <script src="js/main.js?v=1.0.45"></script>
 </body>
 </html>

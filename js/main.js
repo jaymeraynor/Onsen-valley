@@ -51,6 +51,10 @@ let currentLang = getDeviceLanguage();
 let tilePool = [], fogPool = [], signPool = [], villagePool = [];
 let activeTiles = [], activeFogs = [], activeSigns = [], activeVillages = [];
 let mapData = [];
+const DEBUG_MODE = new URLSearchParams(location.search).get('debug') === '1';
+let mapSeed = null; // 固定地形種子（存檔會保留）
+// Deterministic PRNG so terrain is identical on every load
+function mulberry32(a) { return function() { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 
 function getBuildTime(level) { let b = Math.floor(10 * Math.pow(1.8, level - 1)); return staff.foreman ? Math.floor(b*0.5) : b; } 
 function t(key) { return i18n[currentLang][key] || key; }
@@ -218,6 +222,8 @@ function create() {
     // ------------------------------------
 
     function generateNewMap() {
+        if (mapSeed === null) mapSeed = (Math.random() * 4294967296) >>> 0;
+        let rng = mulberry32(mapSeed);
         // Fill everything with ocean
         for (let y = 0; y < gridSize; y++) {
             let row = [];
@@ -241,7 +247,7 @@ function create() {
                     let noise = Math.sin(tx * 0.35 + ty * 0.15) * 4 + Math.sin(tx * 0.85 - ty * 0.6) * 3;
                     let effectiveR = r + noise;
                     if (dist > effectiveR) continue;
-                    let rand = Math.random();
+                    let rand = rng();
                     let tileStatus = 0;
                     let isBeach = dist > effectiveR - 8;  // 外圍 8 格沙灘
                     let isEdge  = dist > effectiveR - 2;  // 最外 2 格不長山/河
@@ -309,6 +315,26 @@ function create() {
         });
     }
 
+    // Find the island nearest to (gx,gy) and return its nearest unlocked walkable tile to the island centre
+    function getIslandStart(gx, gy) {
+        let best = islandDatabase[0], bestD = Infinity;
+        islandDatabase.forEach(island => {
+            let d = Math.hypot(gx - (centerGrid + island.cx), gy - (centerGrid + island.cy)) / island.radius;
+            if (d < bestD) { bestD = d; best = island; }
+        });
+        let icx = centerGrid + best.cx, icy = centerGrid + best.cy;
+        let found = null, foundD = Infinity;
+        for (let ty = Math.max(0, icy - 40); ty <= Math.min(gridSize - 1, icy + 40); ty++) {
+            for (let tx = Math.max(0, icx - 40); tx <= Math.min(gridSize - 1, icx + 40); tx++) {
+                let tile = mapData[ty][tx];
+                if (!tile.unlocked || tile.status !== 0) continue;
+                let d = Math.hypot(tx - icx, ty - icy);
+                if (d < foundD) { foundD = d; found = { x: tx, y: ty }; }
+            }
+        }
+        return found || { x: icx, y: icy };
+    }
+
     function loadGameData() {
         let savedDataStr = localStorage.getItem(SAVE_KEY);
         if (savedDataStr) {
@@ -325,8 +351,19 @@ function create() {
                 lastFreeDrawDate = data.lastFreeDrawDate || null;
                 gachaPity      = data.gachaPity      || 0;
                 yokaiDatabase.forEach((y, i) => { if (data.dex[i]) { y.unlocked = data.dex[i].unlocked; y.affection = data.dex[i].affection; } });
+                mapSeed = (typeof data.mapSeed === 'number') ? data.mapSeed : null; // old saves: new seed picked in generateNewMap, saved from now on
                 generateNewMap();
                 (data.unlockedTiles || []).forEach(([x, y]) => { if (y >= 0 && y < gridSize && x >= 0 && x < gridSize) mapData[y][x].unlocked = true; });
+                // Restore pool tile status, and never let terrain sit under a pool/decor
+                (data.pools || []).forEach(p => {
+                    if (p.y < 0 || p.y >= gridSize || p.x < 0 || p.x >= gridSize) return;
+                    mapData[p.y][p.x].status = p.lvl; mapData[p.y][p.x].unlocked = true;
+                });
+                (data.decors || []).forEach(d => {
+                    if (d.y < 0 || d.y >= gridSize || d.x < 0 || d.x >= gridSize) return;
+                    let st = mapData[d.y][d.x].status;
+                    if (st === -2 || st === -3 || st === -4) mapData[d.y][d.x].status = 0;
+                });
                 updateAdjacency();
 
                 if (data.activeExpedition) {
@@ -724,7 +761,7 @@ function create() {
         hShow('hud-save', true);
         let saveData = {
             tutorialStep: tutorialStep,
-            score: score, premiumCoin: premiumCoin, playerLevel: playerLevel, playerExp: playerExp, questStats: questStats, currentQuest: currentQuest, ownedYokais: ownedYokais, unlockedIslands: unlockedIslands,
+            score: score, premiumCoin: premiumCoin, playerLevel: playerLevel, playerExp: playerExp, questStats: questStats, currentQuest: currentQuest, ownedYokais: ownedYokais, unlockedIslands: unlockedIslands, mapSeed: mapSeed,
             lastLoginDate, loginStreak, lastFreeDrawDate, gachaPity,
             dex: yokaiDatabase.map(y => ({ unlocked: y.unlocked, affection: y.affection })),
             unlockedTiles: (() => { let coords = []; for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) if (mapData[y][x].unlocked) coords.push([x, y]); return coords; })(),
@@ -1237,7 +1274,9 @@ function create() {
         let availablePools = pools.filter(p => p.state === 'active' && (p.occupants + p.reserved) < p.maxOccupants);
         if (availablePools.length === 0) return; 
         let targetPool = Phaser.Utils.Array.GetRandom(availablePools);
-        let pathIn = findPath(centerGrid, centerGrid, targetPool.gridX, targetPool.gridY, mapData, gridSize, decors);
+        // Start from a walkable tile on the same island as the pool (findPath can't cross ocean)
+        let startTile = getIslandStart(targetPool.gridX, targetPool.gridY);
+        let pathIn = findPath(startTile.x, startTile.y, targetPool.gridX, targetPool.gridY, mapData, gridSize, decors);
         if (pathIn.length === 0) return;
         
         let dbEntry = Phaser.Utils.Array.GetRandom(yokaiDatabase);
@@ -1248,9 +1287,9 @@ function create() {
         }
 
         targetPool.reserved++; 
-        let startSx = offsetX + (centerGrid - centerGrid) * halfWidth; let startSy = offsetY + (centerGrid + centerGrid) * halfHeight;
+        let startSx = offsetX + (startTile.x - startTile.y) * halfWidth; let startSy = offsetY + (startTile.x + startTile.y) * halfHeight;
         
-        let yokai = selfRef.add.sprite(startSx, startSy - 5, dbEntry.key).setOrigin(0.5, 1).setDepth(centerGrid*2+0.1); 
+        let yokai = selfRef.add.sprite(startSx, startSy - 5, dbEntry.key).setOrigin(0.5, 1).setDepth(startTile.x+startTile.y+0.1); 
         if (dbEntry.id === 3) yokai.setAlpha(0.7);
 
         let walkTweens = [];
@@ -1404,7 +1443,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<div class="card-emoji">${yokai.emoji}</div><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}`;
+            card.innerHTML = `<div class="card-emoji">${yokai.emoji}</div><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
@@ -1425,7 +1464,7 @@ function create() {
         openRoster:   () => btnRosterUI.emit('pointerdown'),
         openFriend:   () => btnFriend.emit('pointerdown'),
         toggleTime:   () => btnTimeToggle.emit('pointerdown'),
-        topup:        () => { if (!isGameLoaded) return; premiumCoin += 50; updateUI(); showFloatingText(selfRef.scale.width/2, 80, '+50 💎', '#81ecec', '18px', true); },
+        topup:        () => { if (!DEBUG_MODE || !isGameLoaded) return; premiumCoin += 50; updateUI(); showFloatingText(selfRef.scale.width/2, 80, '+50 💎', '#81ecec', '18px', true); },
         cancelBuild:  () => { if (!isGameLoaded) return; activeShopItem = null; hShow('hud-cancel', false); updateUI(); },
         openExped:    () => doExpedAction(),
 
@@ -1486,8 +1525,17 @@ function create() {
                 if (!yokai) yokai = yokaiDatabase[Math.floor(Math.random() * yokaiDatabase.length)]; // fallback
                 let wasUnlocked = yokai.unlocked;
                 yokai.unlocked = true;
-                results.push({ ...yokai, _wasUnlocked: wasUnlocked }); // shallow copy avoids mutating DB ref
+                if (!yokai.affection || yokai.affection < 3) yokai.affection = 3; // dex shows lore at 3
+                let refund = 0;
+                if (!ownedYokais.find(y => y.id === yokai.id)) {
+                    ownedYokais.push({ ...yokai, level: 1, state: 'idle' });
+                } else {
+                    refund = yokai.rarity === 'SSR' ? 15 : yokai.rarity === 'SR' ? 5 : 2; // duplicate → gem refund
+                    premiumCoin += refund;
+                }
+                results.push({ ...yokai, _wasUnlocked: wasUnlocked, _refund: refund }); // shallow copy avoids mutating DB ref
             }
+            updateUI();
             doGachaDraw(results);
         },
     };
