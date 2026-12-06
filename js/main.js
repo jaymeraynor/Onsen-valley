@@ -98,6 +98,7 @@ const PX_SPRITES = [
     'tile_grass1','tile_grass2','tile_sand','tile_shallow','tile_ocean','tile_river','tile_waterfall','tile_mountain'
 ];
 for (let i = 0; i < 10; i++) PX_SPRITES.push('yk_' + i);
+const PX_CORNER_Y = { px_pool_lv1:16, px_pool_lv2:16, px_pool_lv3:20, px_pool_lv4:16, px_pool_lv5:16, px_tile_mountain:68 };
 function texOr(scene, pxKey, fallbackKey) { return scene.textures.exists(pxKey) ? pxKey : fallbackKey; }
 function hasPx(scene, pxKey) { return scene.textures.exists(pxKey); }
 // 把 Image 縮放到可放入 maxW x maxH（不放大）
@@ -1271,8 +1272,8 @@ function create() {
         let usePx = hasPx(selfRef, pxKey);
         if (graphics.pxImg) graphics.pxImg.setVisible(false);
         if (usePx && state !== 'building' && state !== 'ready') {
-            if (!graphics.pxImg) graphics.pxImg = selfRef.add.image(sx, sy, pxKey).setOrigin(0.5, 0).setDepth(graphics.depth);
-            graphics.pxImg.setTexture(pxKey).setPosition(sx, sy).setVisible(true);
+            if (!graphics.pxImg) graphics.pxImg = selfRef.add.image(sx, sy + 16, pxKey).setDepth(graphics.depth);
+            graphics.pxImg.setTexture(pxKey).setOrigin(0.5, PX_CORNER_Y[pxKey] / graphics.pxImg.height).setPosition(sx, sy + 16).setDepth(graphics.depth).setVisible(true);
             return;
         }
         if (state === 'building' || state === 'ready') {
@@ -1802,7 +1803,10 @@ function update() {
 
                 if (tile.status === -8) { spr.setTexture(texOr(selfRef,'px_tile_shallow','shallow')).setOrigin(0.5, 0); } // 淺海
                 else if (tile.status === -6) spr.setTexture(texOr(selfRef,'px_tile_sand','sand')).setOrigin(0.5, 0);   // 沙灘
-                else if (tile.status === -2) spr.setTexture(texOr(selfRef,'px_tile_mountain','mountain')).setOrigin(0.5, 0.9);
+                else if (tile.status === -2) {
+                    if (hasPx(selfRef, 'px_tile_mountain')) spr.setTexture('px_tile_mountain').setOrigin(0.5, PX_CORNER_Y.px_tile_mountain / 90).setPosition(sx, sy + 16);
+                    else spr.setTexture('mountain').setOrigin(0.5, 0.9);
+                }
                 else if (tile.status === -3) spr.setTexture(texOr(selfRef,'px_tile_river','river')).setOrigin(0.5, 0);
                 else if (tile.status === -4) spr.setTexture(texOr(selfRef,'px_tile_waterfall','waterfall')).setOrigin(0.5, 0);
                 else spr.setTexture((x+y)%2===0 ? texOr(selfRef,'px_tile_grass1','grass1') : texOr(selfRef,'px_tile_grass2','grass2')).setOrigin(0.5, 0);
