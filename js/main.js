@@ -98,7 +98,7 @@ const PX_SPRITES = [
     'tile_grass1','tile_grass2','tile_sand','tile_shallow','tile_ocean','tile_river','tile_waterfall','tile_mountain'
 ];
 for (let i = 0; i < 10; i++) PX_SPRITES.push('yk_' + i);
-const PX_CORNER_Y = { px_pool_lv1:16, px_pool_lv2:16, px_pool_lv3:20, px_pool_lv4:16, px_pool_lv5:16, px_tile_mountain:68 };
+const PX_CORNER_Y = { px_pool_lv1:16, px_pool_lv2:16, px_pool_lv3:20, px_pool_lv4:23, px_pool_lv5:25, px_tile_mountain:68 };
 function texOr(scene, pxKey, fallbackKey) { return scene.textures.exists(pxKey) ? pxKey : fallbackKey; }
 function hasPx(scene, pxKey) { return scene.textures.exists(pxKey); }
 // 把 Image 縮放到可放入 maxW x maxH（不放大）
@@ -113,7 +113,7 @@ function createDecorObj(scene, itemId, emoji, sx, sy, gx, gy, lvl) {
         pathG.fillStyle(0x7f8c8d, 1); pathG.beginPath(); pathG.moveTo(sx, sy); pathG.lineTo(sx+halfWidth-4, sy+14); pathG.lineTo(sx, sy+28); pathG.lineTo(sx-halfWidth+4, sy+14); pathG.closePath(); pathG.fillPath();
         return pathG;
     }
-    if (hasPx(scene, key)) return scene.add.image(sx, sy+16, key).setOrigin(0.5, 1).setDepth(gx+gy+0.1);
+    if (hasPx(scene, key)) return scene.add.image(sx, sy+16, key).setOrigin(itemId === 'torii' ? 20.5/46 : 0.5, itemId === 'torii' ? 57/64 : 1).setDepth(gx+gy+0.1);
     let fb = emoji;
     if (itemId === 'fence') { if (lvl === 2) fb = '🛡️'; else if (lvl === 3) fb = '🏰'; }
     return scene.add.text(sx, sy-15, fb, { fontSize: '28px' }).setOrigin(0.5).setDepth(gx+gy+0.1);
