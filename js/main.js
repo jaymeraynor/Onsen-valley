@@ -91,10 +91,53 @@ function showFloatingText(x, y, text, color, fontSize = '18px', isFixed = false)
     selfRef.tweens.add({ targets: t, y: y - 50, alpha: 0, duration: 2000, onComplete: () => t.destroy() });
 }
 
+// --- [像素美術素材] ---
+const PX_SPRITES = [
+    'fence_lv1','fence_lv2','fence_lv3','path','lantern','torii',
+    'pool_lv1','pool_lv2','pool_lv3','pool_lv4','pool_lv5',
+    'tile_grass1','tile_grass2','tile_sand','tile_shallow','tile_ocean','tile_river','tile_waterfall','tile_mountain'
+];
+for (let i = 0; i < 10; i++) PX_SPRITES.push('yk_' + i);
+function texOr(scene, pxKey, fallbackKey) { return scene.textures.exists(pxKey) ? pxKey : fallbackKey; }
+function hasPx(scene, pxKey) { return scene.textures.exists(pxKey); }
+// 把 Image 縮放到可放入 maxW x maxH（不放大）
+function fitImage(img, maxW, maxH) { img.setScale(Math.min(1, maxW / img.width, maxH / img.height)); return img; }
+function decorPxKey(itemId, lvl) { return itemId === 'fence' ? 'px_fence_lv' + Math.min(3, Math.max(1, lvl || 1)) : 'px_' + itemId; }
+// 建立裝飾物件：有貼圖用 Image，否則退回 emoji Text / 灰色菱形
+function createDecorObj(scene, itemId, emoji, sx, sy, gx, gy, lvl) {
+    let key = decorPxKey(itemId, lvl);
+    if (itemId === 'path') {
+        if (hasPx(scene, key)) return scene.add.image(sx, sy, key).setOrigin(0.5, 0).setDepth(gx+gy+0.05);
+        let pathG = scene.add.graphics().setDepth(gx+gy+0.05);
+        pathG.fillStyle(0x7f8c8d, 1); pathG.beginPath(); pathG.moveTo(sx, sy); pathG.lineTo(sx+halfWidth-4, sy+14); pathG.lineTo(sx, sy+28); pathG.lineTo(sx-halfWidth+4, sy+14); pathG.closePath(); pathG.fillPath();
+        return pathG;
+    }
+    if (hasPx(scene, key)) return scene.add.image(sx, sy+16, key).setOrigin(0.5, 1).setDepth(gx+gy+0.1);
+    let fb = emoji;
+    if (itemId === 'fence') { if (lvl === 2) fb = '🛡️'; else if (lvl === 3) fb = '🏰'; }
+    return scene.add.text(sx, sy-15, fb, { fontSize: '28px' }).setOrigin(0.5).setDepth(gx+gy+0.1);
+}
+// 圍欄升級：Image 換貼圖，Text 換文字
+function setWallLevel(obj, lvl) {
+    let key = 'px_fence_lv' + lvl;
+    if (obj.setText) obj.setText(lvl === 2 ? '🛡️' : lvl === 3 ? '🏰' : '🪵');
+    else if (obj.scene && obj.scene.textures.exists(key)) obj.setTexture(key);
+}
+// 妖怪頭像圖（UI 用），高度約 size
+function yokaiIconImage(scene, x, y, yokai, size) {
+    let key = 'px_' + yokai.key;
+    if (!hasPx(scene, key)) return null;
+    let img = scene.add.image(x, y, key).setOrigin(0.5);
+    img.setScale(size / img.height);
+    return img;
+}
+
 // --- [增加手機版自動縮放適配] ---
 const config = {
     type: Phaser.AUTO,
     backgroundColor: '#0652dd',
+    pixelArt: true,
+    roundPixels: true,
     scale: {
         parent: 'game-wrap',
         mode: Phaser.Scale.RESIZE,
@@ -112,6 +155,7 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.png'));
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
     function draw3DTile(key, topColor, leftColor, rightColor, isWater = false) {
@@ -453,13 +497,10 @@ function create() {
                     if (!item) return;
 
                     if (d.id === 'path') {
-                        let pathG = selfRef.add.graphics().setDepth(d.x+d.y+0.05);
-                        pathG.fillStyle(0x7f8c8d, 1); pathG.beginPath(); pathG.moveTo(sx, sy); pathG.lineTo(sx+halfWidth-4, sy+14); pathG.lineTo(sx, sy+28); pathG.lineTo(sx-halfWidth+4, sy+14); pathG.closePath(); pathG.fillPath();
+                        let pathG = createDecorObj(selfRef, 'path', item.emoji, sx, sy, d.x, d.y, 1);
                         decors.push({ itemId: d.id, graphics: pathG, light: null, gx: d.x, gy: d.y, isWall: false, level: 1 });
                     } else {
-                        let renderEmoji = item.emoji;
-                        if (d.isWall) { if (d.lvl === 2) renderEmoji = '🛡️'; else if (d.lvl === 3) renderEmoji = '🏰'; }
-                        let obj = selfRef.add.text(sx, sy - 15, renderEmoji, { fontSize: '28px' }).setOrigin(0.5).setDepth(d.x+d.y+0.1);
+                        let obj = createDecorObj(selfRef, d.id, item.emoji, sx, sy, d.x, d.y, d.isWall ? d.lvl : 1);
                         
                         let light = null;
                         if (item.isLight || (d.isWall && d.lvl === 3)) {
@@ -549,7 +590,7 @@ function create() {
     let worldCx = offsetX, worldCy = offsetY + centerGrid * 2 * halfHeight;
     let oceanBg = this.add.rectangle(worldCx, worldCy, 80000, 60000, 0x0652dd, 1).setDepth(-10).setOrigin(0.5, 0.5);
 
-    for(let i=0; i<3000; i++) tilePool.push(this.add.sprite(0,0,'grass1').setVisible(false).setOrigin(0.5, 0));
+    for(let i=0; i<3000; i++) tilePool.push(this.add.sprite(0,0,texOr(this,'px_tile_grass1','grass1')).setVisible(false).setOrigin(0.5, 0));
     for(let i=0; i<3000; i++) fogPool.push(this.add.sprite(0,0,'fog').setVisible(false).setOrigin(0.5, 0.5));
     for(let i=0; i<150; i++) signPool.push(this.add.text(0,0,'💰', {fontSize:'16px'}).setVisible(false).setOrigin(0.5));
     for(let i=0; i<50; i++) villagePool.push(this.add.text(0,0,'🏯', {fontSize:'32px'}).setVisible(false).setOrigin(0.5));
@@ -721,7 +762,7 @@ function create() {
         dexPanel.add([bg, title]);
         yokaiDatabase.forEach((yokai, index) => {
             let rowY = 120 + index * 90;
-            let avatar = selfRef.add.text(200, rowY, yokai.unlocked ? yokai.emoji : '❓', { fontSize: '48px' }).setOrigin(0.5);
+            let avatar = (yokai.unlocked && yokaiIconImage(selfRef, 200, rowY, yokai, 56)) || selfRef.add.text(200, rowY, yokai.unlocked ? yokai.emoji : '❓', { fontSize: '48px' }).setOrigin(0.5);
             let nameStr = yokai.unlocked ? yokai.name[currentLang] : '???';
             let descStr = yokai.unlocked ? (yokai.affection >= 3 ? yokai.lore[currentLang] : `(❤️ 3)`) : '...';
             let nameTxt = selfRef.add.text(250, rowY - 20, `${nameStr} [❤️ ${yokai.affection}/3]`, { fontSize: '20px', fill: '#55efc4', fontStyle: 'bold' });
@@ -757,7 +798,7 @@ function create() {
                 let col = index % 2; let row = Math.floor(index / 2);
                 let cardX = 220 + col * 360; let cardY = 160 + row * 110;
                 let cardBg = selfRef.add.rectangle(cardX, cardY, 340, 90, 0x34495e, 1).setStrokeStyle(2, yokai.rarity==='SSR' ? 0xf1c40f : (yokai.rarity==='SR' ? 0x9b59b6 : 0xbdc3c7));
-                let avatar = selfRef.add.text(cardX - 120, cardY, yokai.emoji, { fontSize: '42px' }).setOrigin(0.5);
+                let avatar = yokaiIconImage(selfRef, cardX - 120, cardY, yokai, 56) || selfRef.add.text(cardX - 120, cardY, yokai.emoji, { fontSize: '42px' }).setOrigin(0.5);
                 let statusColor = yokai.state === 'expedition' ? '#e74c3c' : '#55efc4';
                 let nameTxt = selfRef.add.text(cardX - 80, cardY - 20, `${yokai.name[currentLang]}`, { fontSize: '18px', fill: statusColor, fontStyle: 'bold' });
                 let rarityTxt = selfRef.add.text(cardX + 110, cardY - 20, yokai.rarity, { fontSize: '18px', fill: yokai.rarity==='SSR' ? '#f1c40f' : '#fff', fontStyle: 'bold' });
@@ -974,11 +1015,10 @@ function create() {
             lastDragGrid = { x: clickGx, y: clickGy }; updateUI();
             let renderY = sy - 15; 
             if(activeShopItem.id === 'path') {
-                let pathG = selfRef.add.graphics().setDepth(clickGx+clickGy+0.05);
-                pathG.fillStyle(0x7f8c8d, 1); pathG.beginPath(); pathG.moveTo(sx, sy); pathG.lineTo(sx+halfWidth-4, sy+14); pathG.lineTo(sx, sy+28); pathG.lineTo(sx-halfWidth+4, sy+14); pathG.closePath(); pathG.fillPath();
+                let pathG = createDecorObj(selfRef, 'path', activeShopItem.emoji, sx, sy, clickGx, clickGy, 1);
                 decors.push({ itemId: activeShopItem.id, graphics: pathG, light: null, gx: clickGx, gy: clickGy, isWall: false, level: 1 });
             } else {
-                let obj = selfRef.add.text(sx, renderY, activeShopItem.emoji, { fontSize: '28px' }).setOrigin(0.5).setDepth(clickGx+clickGy+0.1);
+                let obj = createDecorObj(selfRef, activeShopItem.id, activeShopItem.emoji, sx, sy, clickGx, clickGy, 1);
                 let light = null;
                 if (activeShopItem.isLight) {
                     light = selfRef.add.graphics().setDepth(clickGx+clickGy - 0.1).setVisible(nightOverlay.fillAlpha > 0);
@@ -1149,8 +1189,8 @@ function create() {
             if (dIndex > -1) {
                 let d = decors[dIndex];
                 if (d.isWall) {
-                    if (d.level === 1 && score >= 100) { score -= 100; d.level = 2; d.graphics.setText('🛡️'); showFloatingText(p.worldX, p.worldY, '升級圍欄', '#f1c40f'); } 
-                    else if (d.level === 2 && premiumCoin >= 5) { premiumCoin -= 5; d.level = 3; d.graphics.setText('🏰'); showFloatingText(p.worldX, p.worldY, '升級城牆', '#81ecec'); d.light = selfRef.add.graphics().setDepth(clickGx+clickGy - 0.1).setVisible(nightOverlay.fillAlpha > 0); d.light.fillStyle(0xbdc3c7, 0.3); d.light.fillCircle(sx, sy+16, 30); } 
+                    if (d.level === 1 && score >= 100) { score -= 100; d.level = 2; setWallLevel(d.graphics, 2); showFloatingText(p.worldX, p.worldY, '升級圍欄', '#f1c40f'); } 
+                    else if (d.level === 2 && premiumCoin >= 5) { premiumCoin -= 5; d.level = 3; setWallLevel(d.graphics, 3); showFloatingText(p.worldX, p.worldY, '升級城牆', '#81ecec'); d.light = selfRef.add.graphics().setDepth(clickGx+clickGy - 0.1).setVisible(nightOverlay.fillAlpha > 0); d.light.fillStyle(0xbdc3c7, 0.3); d.light.fillCircle(sx, sy+16, 30); } 
                     else if (d.level === 1) { showFloatingText(p.worldX, p.worldY, '需 100 🌰', '#ff7675'); } 
                     else if (d.level === 2) { showFloatingText(p.worldX, p.worldY, '需 5 💎', '#ff7675'); }
                     updateUI();
@@ -1227,6 +1267,14 @@ function create() {
 
     function drawPool(graphics, sx, sy, level, state) {
         graphics.clear();
+        let pxKey = 'px_pool_lv' + Math.min(5, Math.max(1, level || 1));
+        let usePx = hasPx(selfRef, pxKey);
+        if (graphics.pxImg) graphics.pxImg.setVisible(false);
+        if (usePx && state !== 'building' && state !== 'ready') {
+            if (!graphics.pxImg) graphics.pxImg = selfRef.add.image(sx, sy, pxKey).setOrigin(0.5, 0).setDepth(graphics.depth);
+            graphics.pxImg.setTexture(pxKey).setPosition(sx, sy).setVisible(true);
+            return;
+        }
         if (state === 'building' || state === 'ready') {
             graphics.fillStyle(0xd35400, 1); graphics.fillRect(sx-15, sy+1, 30, 30); graphics.lineStyle(2, 0xe67e22, 1); graphics.strokeRect(sx-15, sy+1, 30, 30); return;
         }
@@ -1243,7 +1291,7 @@ function create() {
     shopPanel.add([shopBg, this.add.text(0, -190, t('shopTitle'), { fontSize:'28px', fontStyle:'bold' }).setOrigin(0.5)]);
     itemDatabase.forEach((item, i) => {
         let rowY = -120 + (i * 55);
-        shopPanel.add(this.add.text(-220, rowY, item.emoji, { fontSize:'28px' }).setOrigin(0.5));
+        { let k = decorPxKey(item.id, 1); shopPanel.add(hasPx(this, k) ? fitImage(this.add.image(-220, rowY, k).setOrigin(0.5), 40, 40) : this.add.text(-220, rowY, item.emoji, { fontSize:'28px' }).setOrigin(0.5)); }
         shopPanel.add(this.add.text(-180, rowY, item.name[currentLang], { fontSize:'16px' }).setOrigin(0, 0.5));
         let priceTxt = item.price === 0 ? 'FREE' : `${item.price}${item.currency==='ACORN'?'🌰':'💎'}`;
         shopPanel.add(this.add.text(120, rowY, priceTxt, { fontSize:'16px', fill:'#f1c40f' }).setOrigin(0.5));
@@ -1287,7 +1335,7 @@ function create() {
 
     function executeDemolish(targetPool) {
         let refund = Math.floor(getCost(targetPool.level) * 0.4); score += refund; updateUI();
-        targetPool.graphics.destroy(); targetPool.barBg.destroy(); targetPool.barFill.destroy(); 
+        if(targetPool.graphics.pxImg) targetPool.graphics.pxImg.destroy(); targetPool.graphics.destroy(); targetPool.barBg.destroy(); targetPool.barFill.destroy(); 
         if(targetPool.emitter) targetPool.emitter.destroy(); 
         if(targetPool.readyIcon) {
             selfRef.tweens.killTweensOf(targetPool.readyIcon); 
@@ -1354,7 +1402,10 @@ function create() {
         targetPool.reserved++; 
         let startSx = offsetX + (startTile.x - startTile.y) * halfWidth; let startSy = offsetY + (startTile.x + startTile.y) * halfHeight;
         
-        let yokai = selfRef.add.sprite(startSx, startSy - 5, dbEntry.key).setOrigin(0.5, 1).setDepth(startTile.x+startTile.y+0.1); 
+        let yokaiTex = texOr(selfRef, 'px_' + dbEntry.key, dbEntry.key);
+        let yokai = selfRef.add.sprite(startSx, startSy - 5, yokaiTex).setOrigin(0.5, 1).setDepth(startTile.x+startTile.y+0.1); 
+        if (yokaiTex !== dbEntry.key) yokai.setScale(0.8);
+
         if (dbEntry.id === 3) yokai.setAlpha(0.7);
 
         let walkTweens = [];
@@ -1570,7 +1621,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<div class="card-emoji">${yokai.emoji}</div><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.png" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
@@ -1749,12 +1800,12 @@ function update() {
                 spr.setPosition(sx, sy).setDepth(x+y).setVisible(true);
                 activeTiles.push(spr);
 
-                if (tile.status === -8) { spr.setTexture('shallow').setOrigin(0.5, 0); } // 淺海
-                else if (tile.status === -6) spr.setTexture('sand').setOrigin(0.5, 0);   // 沙灘
-                else if (tile.status === -2) spr.setTexture('mountain').setOrigin(0.5, 0.9);
-                else if (tile.status === -3) spr.setTexture('river').setOrigin(0.5, 0);
-                else if (tile.status === -4) spr.setTexture('waterfall').setOrigin(0.5, 0);
-                else spr.setTexture((x+y)%2===0 ? 'grass1' : 'grass2').setOrigin(0.5, 0);
+                if (tile.status === -8) { spr.setTexture(texOr(selfRef,'px_tile_shallow','shallow')).setOrigin(0.5, 0); } // 淺海
+                else if (tile.status === -6) spr.setTexture(texOr(selfRef,'px_tile_sand','sand')).setOrigin(0.5, 0);   // 沙灘
+                else if (tile.status === -2) spr.setTexture(texOr(selfRef,'px_tile_mountain','mountain')).setOrigin(0.5, 0.9);
+                else if (tile.status === -3) spr.setTexture(texOr(selfRef,'px_tile_river','river')).setOrigin(0.5, 0);
+                else if (tile.status === -4) spr.setTexture(texOr(selfRef,'px_tile_waterfall','waterfall')).setOrigin(0.5, 0);
+                else spr.setTexture((x+y)%2===0 ? texOr(selfRef,'px_tile_grass1','grass1') : texOr(selfRef,'px_tile_grass2','grass2')).setOrigin(0.5, 0);
             }
 
             // No fog or expand signs on ocean border tiles
