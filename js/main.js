@@ -318,6 +318,7 @@ function create() {
 
     // Reverse BFS from the pool over the same walkable tiles findPath uses (unlocked, status 0/-1, no wall).
     // Returns the reached tile nearest the pool's island centre, with its path (start -> pool), or null.
+    function clearSpawnFailCache() { pools.forEach(p => { p.spawnFailUntil = 0; }); }
     function getIslandStart(pool) {
         let gx = pool.gridX, gy = pool.gridY;
         let now = Date.now();
@@ -965,7 +966,7 @@ function create() {
                 }
                 decors.push({ itemId: activeShopItem.id, graphics: obj, light: light, gx: clickGx, gy: clickGy, isWall: activeShopItem.isWall, level: 1 });
             }
-            questStats.decorCount++;
+            questStats.decorCount++; clearSpawnFailCache();
             selfRef.checkQuests();
         } else { activeShopItem = null; hShow('hud-cancel', false); showFloatingText(p.worldX, p.worldY, '資金不足', '#ff7675'); }
     }
@@ -1111,7 +1112,7 @@ function create() {
             if (tile.isAdj) {
                 let cost = getTileExpandCost(questStats.expandCount);
                 if (score >= cost) {
-                    score -= cost; tile.unlocked = true; questStats.expandCount++; updateAdjacency(); 
+                    score -= cost; tile.unlocked = true; questStats.expandCount++; clearSpawnFailCache(); updateAdjacency(); 
                     selfRef.cameras.main.flash(200, 255, 255, 255, 0.2); 
                     showFloatingText(p.worldX, p.worldY, '解鎖領地！', '#55efc4'); selfRef.addExp(50); selfRef.checkQuests();
                 } else { showFloatingText(p.worldX, p.worldY, `擴張需 ${cost} 🌰`, '#ff7675'); }
@@ -1198,7 +1199,7 @@ function create() {
                 let dIndex = decors.findIndex(d => d.gx === clickGx && d.gy === clickGy);
                 if (dIndex > -1) {
                     let d = decors[dIndex]; d.graphics.destroy(); if(d.light) d.light.destroy();
-                    decors.splice(dIndex, 1); showFloatingText(p.worldX, p.worldY, `💥 拆除`, '#b2bec3');
+                    decors.splice(dIndex, 1); clearSpawnFailCache(); showFloatingText(p.worldX, p.worldY, `💥 拆除`, '#b2bec3');
                 }
             }
         }
@@ -1314,7 +1315,8 @@ function create() {
 
     spawnTimerEvent = this.time.addEvent({ delay: 1500, callback: () => {
         if(!isGameLoaded) return;
-        let availablePools = pools.filter(p => p.state === 'active' && (p.occupants + p.reserved) < p.maxOccupants);
+        let nowT = Date.now();
+        let availablePools = pools.filter(p => p.state === 'active' && (p.occupants + p.reserved) < p.maxOccupants && !(p.spawnFailUntil && nowT < p.spawnFailUntil));
         if (availablePools.length === 0) return; 
         let targetPool = Phaser.Utils.Array.GetRandom(availablePools);
         // Start from a walkable tile on the same island as the pool (findPath can't cross ocean)
