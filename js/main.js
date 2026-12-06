@@ -316,31 +316,51 @@ function create() {
         });
     }
 
-    // Find the island nearest to (gx,gy) and return its nearest unlocked walkable tile to the island centre
-    function getIslandStart(gx, gy) {
+    // Reverse BFS from the pool over the same walkable tiles findPath uses (unlocked, status 0/-1, no wall).
+    // Returns the reached tile nearest the pool's island centre, with its path (start -> pool), or null.
+    function getIslandStart(pool) {
+        let gx = pool.gridX, gy = pool.gridY;
+        let now = Date.now();
+        if (pool.spawnFailUntil && now < pool.spawnFailUntil) return null;
         let best = islandDatabase[0], bestD = Infinity;
         islandDatabase.forEach(island => {
             let d = Math.hypot(gx - (centerGrid + island.cx), gy - (centerGrid + island.cy)) / island.radius;
             if (d < bestD) { bestD = d; best = island; }
         });
         let icx = centerGrid + best.cx, icy = centerGrid + best.cy;
-        let cands = [];
-        for (let ty = Math.max(0, icy - 40); ty <= Math.min(gridSize - 1, icy + 40); ty++) {
-            for (let tx = Math.max(0, icx - 40); tx <= Math.min(gridSize - 1, icx + 40); tx++) {
-                let tile = mapData[ty][tx];
-                if (!tile.unlocked || tile.status !== 0) continue;
-                if (decors.some(d => d.isWall && d.gx === tx && d.gy === ty)) continue;
-                cands.push({ x: tx, y: ty, d: Math.hypot(tx - icx, ty - icy) });
+        let walls = new Set();
+        decors.forEach(d => { if (d.isWall) walls.add(d.gy * gridSize + d.gx); });
+        let startKey = gy * gridSize + gx;
+        let parent = new Map([[startKey, -1]]);
+        let queue = [startKey], expanded = 0;
+        let bestKey = -1, bestScore = Infinity;
+        while (expanded < queue.length && expanded < 4000) {
+            let key = queue[expanded++];
+            let cx = key % gridSize, cy = (key - cx) / gridSize;
+            let tile = mapData[cy][cx];
+            if (tile.unlocked && !walls.has(key) && (tile.status === 0 || tile.status === -1)) {
+                let score = Math.hypot(cx - icx, cy - icy) + (tile.status === 0 ? 0 : 1000);
+                if (score < bestScore) { bestScore = score; bestKey = key; }
+            }
+            let ns = [[cx, cy - 1], [cx, cy + 1], [cx - 1, cy], [cx + 1, cy]];
+            for (let i = 0; i < 4; i++) {
+                let nx = ns[i][0], ny = ns[i][1];
+                if (nx < 0 || nx >= gridSize || ny < 0 || ny >= gridSize) continue;
+                let nk = ny * gridSize + nx;
+                if (parent.has(nk)) continue;
+                let nt = mapData[ny][nx];
+                if (!nt.unlocked || (nt.status !== 0 && nt.status !== -1) || walls.has(nk)) continue;
+                parent.set(nk, key);
+                queue.push(nk);
             }
         }
-        cands.sort((a, b) => a.d - b.d);
-        cands = cands.slice(0, 7);
-        cands.push({ x: icx, y: icy }); // old main-centre spawn as fallback
-        for (let c of cands) {
-            let path = findPath(c.x, c.y, gx, gy, mapData, gridSize, decors);
-            if (path.length > 0) return { x: c.x, y: c.y, path: path };
+        if (bestKey < 0) { pool.spawnFailUntil = now + 10000; return null; }
+        let path = [];
+        for (let k = bestKey; k !== -1; k = parent.get(k)) {
+            let px = k % gridSize;
+            path.push({ x: px, y: (k - px) / gridSize });
         }
-        return null;
+        return { x: path[0].x, y: path[0].y, path: path };
     }
 
     function loadGameData() {
@@ -1298,7 +1318,7 @@ function create() {
         if (availablePools.length === 0) return; 
         let targetPool = Phaser.Utils.Array.GetRandom(availablePools);
         // Start from a walkable tile on the same island as the pool (findPath can't cross ocean)
-        let startTile = getIslandStart(targetPool.gridX, targetPool.gridY); // verified reachable via findPath
+        let startTile = getIslandStart(targetPool); // reverse BFS, verified walkable; null if enclosed (cached 10s)
         if (!startTile) return;
         let pathIn = startTile.path;
         
