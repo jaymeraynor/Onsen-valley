@@ -199,7 +199,7 @@ canvas {
 .modal-claim-btn { font-size: 16px; padding: 10px 28px; }
 
 /* ── 召喚(抽卡) ───────────────────────────────────── */
-.gacha-panel { max-width: 560px; }
+.gacha-panel { max-width: 560px; max-height: 92vh; overflow-y: auto; box-sizing: border-box; }
 .gacha-pity-bar { font-size: 13px; color: #a29bfe; margin-bottom: 10px; }
 #gacha-result-area {
     display: flex;
@@ -210,6 +210,7 @@ canvas {
     margin-bottom: 10px;
     max-height: 55vh;
     overflow-y: auto;
+    padding-top: 8px;
 }
 .gacha-card {
     width: 78px;
