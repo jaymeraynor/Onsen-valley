@@ -503,7 +503,7 @@ function create() {
         updateHTMLLang();
         let loginShown = checkDailyLogin();
         prepareOffline();
-        offlineReadyAt = Date.now() + 800;
+        offlineReadyAt = performance.now() + 800;
         selfRef.time.addEvent({ delay: 300, loop: true, callback: tryShowOffline });
         // Show fixed HTML buttons now that game is ready
         let htmlUi = document.getElementById('html-ui');
@@ -1504,7 +1504,7 @@ function create() {
         return vis('login-modal') || vis('gacha-modal') || !!(dexPanel || rosterPanel || settingsPanel || expedPanel || (shopPanel && shopPanel.visible));
     }
     function tryShowOffline() {
-        if (pendingOffline && Date.now() >= offlineReadyAt && !isOtherModalOpen()) showPendingOffline();
+        if (pendingOffline && performance.now() >= offlineReadyAt && !isOtherModalOpen()) showPendingOffline();
     }
     // HUD 在歡迎回來 / 登入彈窗開啟或排隊中時不可操作
     function hudBlocked() {
