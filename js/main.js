@@ -52,6 +52,7 @@ let tilePool = [], fogPool = [], signPool = [], villagePool = [];
 let activeTiles = [], activeFogs = [], activeSigns = [], activeVillages = [];
 let mapData = [];
 const DEBUG_MODE = new URLSearchParams(location.search).get('debug') === '1';
+let terrainOverrides = []; // [x,y] tiles forced buildable (migrated seedless saves)
 let mapSeed = null; // 固定地形種子（存檔會保留）
 // Deterministic PRNG so terrain is identical on every load
 function mulberry32(a) { return function() { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
@@ -323,16 +324,23 @@ function create() {
             if (d < bestD) { bestD = d; best = island; }
         });
         let icx = centerGrid + best.cx, icy = centerGrid + best.cy;
-        let found = null, foundD = Infinity;
+        let cands = [];
         for (let ty = Math.max(0, icy - 40); ty <= Math.min(gridSize - 1, icy + 40); ty++) {
             for (let tx = Math.max(0, icx - 40); tx <= Math.min(gridSize - 1, icx + 40); tx++) {
                 let tile = mapData[ty][tx];
                 if (!tile.unlocked || tile.status !== 0) continue;
-                let d = Math.hypot(tx - icx, ty - icy);
-                if (d < foundD) { foundD = d; found = { x: tx, y: ty }; }
+                if (decors.some(d => d.isWall && d.gx === tx && d.gy === ty)) continue;
+                cands.push({ x: tx, y: ty, d: Math.hypot(tx - icx, ty - icy) });
             }
         }
-        return found || { x: icx, y: icy };
+        cands.sort((a, b) => a.d - b.d);
+        cands = cands.slice(0, 7);
+        cands.push({ x: icx, y: icy }); // old main-centre spawn as fallback
+        for (let c of cands) {
+            let path = findPath(c.x, c.y, gx, gy, mapData, gridSize, decors);
+            if (path.length > 0) return { x: c.x, y: c.y, path: path };
+        }
+        return null;
     }
 
     function loadGameData() {
@@ -354,6 +362,18 @@ function create() {
                 mapSeed = (typeof data.mapSeed === 'number') ? data.mapSeed : null; // old saves: new seed picked in generateNewMap, saved from now on
                 generateNewMap();
                 (data.unlockedTiles || []).forEach(([x, y]) => { if (y >= 0 && y < gridSize && x >= 0 && x < gridSize) mapData[y][x].unlocked = true; });
+                // Seedless (old) saves: purchased land must stay buildable; persist as overrides
+                if (typeof data.mapSeed !== 'number') {
+                    terrainOverrides = [];
+                    (data.unlockedTiles || []).forEach(([x, y]) => {
+                        if (y < 0 || y >= gridSize || x < 0 || x >= gridSize) return;
+                        let st = mapData[y][x].status;
+                        if (st === -2 || st === -3 || st === -4) { mapData[y][x].status = 0; terrainOverrides.push([x, y]); }
+                    });
+                } else {
+                    terrainOverrides = Array.isArray(data.terrainOverrides) ? data.terrainOverrides : [];
+                    terrainOverrides.forEach(([x, y]) => { if (y >= 0 && y < gridSize && x >= 0 && x < gridSize) { let st = mapData[y][x].status; if (st === -2 || st === -3 || st === -4) mapData[y][x].status = 0; } });
+                }
                 // Restore pool tile status, and never let terrain sit under a pool/decor
                 (data.pools || []).forEach(p => {
                     if (p.y < 0 || p.y >= gridSize || p.x < 0 || p.x >= gridSize) return;
@@ -383,7 +403,7 @@ function create() {
                     let lvlTxt = selfRef.add.text(sx, sy + 35, 'Lv.'+p.lvl, { fontSize: '14px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(p.x+p.y + 0.2).setVisible(p.state === 'active');
                     let tTxt = selfRef.add.text(sx, sy + 45, p.timeLeft>0 ? Math.ceil(p.timeLeft)+'s' : '', { fontSize: '13px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(p.x+p.y + 0.2).setVisible(p.state === 'building');
                     
-                    let pObj = { gridX: p.x, gridY: p.y, screenX: sx, screenY: sy, depthLevel: p.x+p.y, occupants: p.occ, reserved: p.res, maxOccupants: p.max, level: p.lvl, state: p.state, buildEndTime: Date.now() + (p.timeLeft*1000), totalBuildTime: p.total, timeLeft: p.timeLeft, graphics: poolGraphics, barBg: pBar, barFill: pFill, lvlText: lvlTxt, timeText: tTxt };
+                    let pObj = { gridX: p.x, gridY: p.y, screenX: sx, screenY: sy, depthLevel: p.x+p.y, occupants: 0, reserved: 0, nextLevel: p.nextLevel || (p.lvl + 1), maxOccupants: p.max, level: p.lvl, state: p.state, buildEndTime: Date.now() + (p.timeLeft*1000), totalBuildTime: p.total, timeLeft: p.timeLeft, graphics: poolGraphics, barBg: pBar, barFill: pFill, lvlText: lvlTxt, timeText: tTxt };
                     if (p.state === 'ready') {
                         pObj.readyIcon = selfRef.add.text(sx, sy - 30, '👆', { fontSize: '32px' }).setOrigin(0.5).setDepth(1001);
                         selfRef.tweens.add({ targets: pObj.readyIcon, y: sy - 45, yoyo: true, repeat: -1, duration: 500, ease: 'Sine.easeInOut' });
@@ -391,6 +411,9 @@ function create() {
                         pObj.emitter = selfRef.add.particles(sx, sy+6, 'steamTexture', { speed:{min:5,max:20}, angle:{min:250,max:290}, scale:{start:0.5,end:1.5}, alpha:{start:0.6,end:0}, lifespan:2500, frequency:400, blendMode:'ADD' }).setDepth(p.x+p.y+0.05);
                     }
                     pools.push(pObj);
+                    // guests are gone after reload: resume queued work
+                    if (pObj.state === 'waiting_upgrade') startUpgrade(pObj, pObj.nextLevel);
+                    else if (pObj.state === 'waiting_demolish') executeDemolish(pObj);
                 });
 
                 data.decors.forEach(d => {
@@ -761,11 +784,11 @@ function create() {
         hShow('hud-save', true);
         let saveData = {
             tutorialStep: tutorialStep,
-            score: score, premiumCoin: premiumCoin, playerLevel: playerLevel, playerExp: playerExp, questStats: questStats, currentQuest: currentQuest, ownedYokais: ownedYokais, unlockedIslands: unlockedIslands, mapSeed: mapSeed,
+            score: score, premiumCoin: premiumCoin, playerLevel: playerLevel, playerExp: playerExp, questStats: questStats, currentQuest: currentQuest, ownedYokais: ownedYokais, unlockedIslands: unlockedIslands, mapSeed: mapSeed, terrainOverrides: terrainOverrides,
             lastLoginDate, loginStreak, lastFreeDrawDate, gachaPity,
             dex: yokaiDatabase.map(y => ({ unlocked: y.unlocked, affection: y.affection })),
             unlockedTiles: (() => { let coords = []; for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) if (mapData[y][x].unlocked) coords.push([x, y]); return coords; })(),
-            pools: pools.map(p => ({ x: p.gridX, y: p.gridY, lvl: p.level, state: p.state, timeLeft: p.timeLeft, total: p.totalBuildTime, occ: p.occupants, res: p.reserved, max: p.maxOccupants })),
+            pools: pools.map(p => ({ x: p.gridX, y: p.gridY, lvl: p.level, state: p.state, timeLeft: p.timeLeft, total: p.totalBuildTime, occ: p.occupants, res: p.reserved, nextLevel: p.nextLevel, max: p.maxOccupants })),
             decors: decors.map(d => ({ id: d.itemId, x: d.gx, y: d.gy, lvl: d.level, isWall: d.isWall })),
             activeExpedition: activeExpedition ? { gx: activeExpedition.gx, gy: activeExpedition.gy, sx: activeExpedition.sx, sy: activeExpedition.sy, dist: activeExpedition.dist, timeTotal: activeExpedition.timeTotal, timeLeft: activeExpedition.timeLeft, rewardAcorn: activeExpedition.rewardAcorn, rewardGem: activeExpedition.rewardGem, state: activeExpedition.state, team: activeExpedition.team } : null
         };
@@ -1275,9 +1298,9 @@ function create() {
         if (availablePools.length === 0) return; 
         let targetPool = Phaser.Utils.Array.GetRandom(availablePools);
         // Start from a walkable tile on the same island as the pool (findPath can't cross ocean)
-        let startTile = getIslandStart(targetPool.gridX, targetPool.gridY);
-        let pathIn = findPath(startTile.x, startTile.y, targetPool.gridX, targetPool.gridY, mapData, gridSize, decors);
-        if (pathIn.length === 0) return;
+        let startTile = getIslandStart(targetPool.gridX, targetPool.gridY); // verified reachable via findPath
+        if (!startTile) return;
+        let pathIn = startTile.path;
         
         let dbEntry = Phaser.Utils.Array.GetRandom(yokaiDatabase);
         if (!dbEntry.unlocked) {

@@ -90,7 +90,7 @@
         </div>
     </div>
 
-    <div id="debug-log" style="position:fixed; top:10px; left:10px; color:#ff7675; z-index:9999; font-size:12px; font-weight:bold; pointer-events:none; background:rgba(0,0,0,0.8); padding:5px;"></div>
+    <div id="debug-log" style="display:none; position:fixed; top:10px; left:10px; color:#ff7675; z-index:9999; font-size:12px; font-weight:bold; pointer-events:none; background:rgba(0,0,0,0.8); padding:5px;"></div>
     <div id="loading-screen">
         <div id="loading-progress">
             <div id="loading-spinner">🌸</div>
@@ -109,7 +109,7 @@
         };
     </script>
 
-    <script>if (new URLSearchParams(location.search).get('debug') === '1') { var tb = document.getElementById('hbtn-topup'); if (tb) tb.style.display = ''; }</script>
+    <script>if (new URLSearchParams(location.search).get('debug') === '1') { document.getElementById('debug-log').style.display = 'block'; var tb = document.getElementById('hbtn-topup'); if (tb) tb.style.display = ''; }</script>
     <script src="js/data.js?v=1.0.45"></script>
     <script src="js/weather.js?v=1.0.45"></script>
     <script src="js/main.js?v=1.0.45"></script>
