@@ -71,7 +71,8 @@ function t(key, ...args) {
 
 // Update all fixed HTML UI text to match currentLang
 function updateHTMLLang() {
-    hText('hbtn-build',    isBuildMode ? t('modeBuild') : t('modeDemolish'));
+    document.documentElement.lang = currentLang === 'zh' ? 'zh-Hant' : currentLang;
+    refreshBuildBtn();
     hText('hbtn-settings', t('btnSettings'));
     hText('hbtn-dex',      t('btnDex'));
     hText('hbtn-shop',     t('btnShop'));
@@ -79,11 +80,43 @@ function updateHTMLLang() {
     hText('hbtn-friend',   t('btnFriend'));
     hText('hbtn-time',     t('timeAuto'));
     hText('hbtn-gacha',    t('btnGacha'));
+    hText('hud-save',      t('saving'));
+    let cancel = hEl('hud-cancel'); if (cancel) hText('hud-cancel', t('btnCancel'));
+    if (!activeExpedition) hText('hbtn-exped', t('btnExped'));
+    else hText('hbtn-exped', activeExpedition.state === 'done' ? t('expedClaim') : `🎒 ${Math.max(1, Math.ceil(activeExpedition.timeLeft))}s`);
+    // 彈窗的靜態文字（打開時也會再設一次）
+    [['login-modal-title', 'loginTitle'], ['login-streak-lbl', 'loginStreak'], ['login-days-lbl', 'loginDays'], ['login-today-lbl', 'loginToday'], ['login-claim-btn', 'loginClaim'],
+     ['offline-modal-title', 'offlineTitle'], ['offline-away-lbl', 'offlineAway'], ['offline-earned-lbl', 'offlineEarned'], ['offline-ok-btn', 'offlineOk'],
+     ['gacha-modal-title', 'gachaTitle'], ['gacha-pity-label', 'gachaPityLabel'], ['gacha-rates-text', 'gachaRates'], ['gacha-btn-single', 'gachaSingle'], ['gacha-btn-ten', 'gachaTen'], ['gacha-btn-close', 'gachaClose']
+    ].forEach(([id, key]) => hText(id, t(key)));
+}
+
+// 建造按鈕：依「建造 / 拆除 / 正在放置裝飾」切換顏色、圖示與文字
+function refreshBuildBtn() {
+    let b = hEl('hbtn-build'); if (!b) return;
+    let label, cls, ico = 'build';
+    if (activeShopItem) { label = `🪑 ${activeShopItem.name[currentLang]}`; cls = 'hbtn-purple'; }
+    else if (isBuildMode) { label = t('modeBuild'); cls = 'hbtn-green'; }
+    else { label = t('modeDemolish'); cls = 'hbtn-red'; ico = 'demolish'; }
+    b.className = 'hbtn nav ' + cls + (b.classList.contains('noicon') ? ' noicon' : '');
+    setHicon('hbtn-build', ico);
+    hText('hbtn-build', label);
 }
 
 // HTML UI helpers — update fixed overlay elements without touching Phaser camera
 function hEl(id) { return document.getElementById(id); }
-function hText(id, txt) { let e = hEl(id); if (e) e.textContent = txt; }
+// 有圖示時，i18n 字串開頭的 emoji 不重複顯示（圖示已經代表它）；圖示載入失敗時才顯示完整字串
+const LEAD_EMOJI = /^(?:\p{Extended_Pictographic}|\p{Emoji_Presentation}|[\uFE0F\u200D])+\s*/u;
+function hText(id, txt) {
+    let e = hEl(id); if (!e) return;
+    let full = String(txt), l = e.querySelector('.hlabel') || e;
+    l.textContent = e.querySelector('img.hicon') ? full.replace(LEAD_EMOJI, '') : full;
+    if (e.tagName === 'BUTTON') e.title = full; // 只剩圖示時（橫向手機）仍可看到提示
+}
+function setHicon(id, name) {
+    let img = hEl(id) && hEl(id).querySelector('img.hicon');
+    if (img && img.src.indexOf(`icon_${name}.png`) < 0) img.src = `img/ui/icon_${name}.png?v=1.0.50`;
+}
 function hShow(id, v)   { let e = hEl(id); if (e) e.style.display = v ? '' : 'none'; }
 // 載入畫面的靜態文字：currentLang 在檔案開頭就決定了，所以一開始就能翻譯
 hText('loading-status', t('loadStatus'));
@@ -780,12 +813,6 @@ function create() {
         isBuildMode = !isBuildMode;
         activeShopItem = null;
         hShow('hud-cancel', false);
-        // Sync HTML build button colour
-        let hBtn = document.getElementById('hbtn-build');
-        if (hBtn) {
-            hBtn.className = 'hbtn ' + (isBuildMode ? 'hbtn-green' : 'hbtn-red');
-            hBtn.textContent = isBuildMode ? t('modeBuild') : t('modeDemolish');
-        }
         updateUI();
     });
 
@@ -1036,6 +1063,7 @@ function create() {
         expedPanel = mountPanel(newPanel(), renderExped);
     }
 
+    function setTimeBtn(cls) { let tb = hEl('hbtn-time'); if (tb) tb.className = 'hbtn ' + cls; }
     function syncRealTime() {
         if (!btnTimeToggle) return;
         let isNightTime = false;
@@ -1043,15 +1071,15 @@ function create() {
         if (timeMode === 'auto') {
             const now = new Date(); const hour = now.getHours(); const min = now.getMinutes().toString().padStart(2, '0');
             hText('hud-time', `🕐 ${hour}:${min}`);
-            let tb = hEl('hbtn-time'); if (tb) { tb.textContent = t('timeAuto'); tb.style.background = '#34495e'; }
+            hText('hbtn-time', t('timeAuto')); setTimeBtn('hbtn-gray');
             if (hour >= 18 || hour < 6) { overlayAlpha = 0.7; isNightTime = true; }
             else if (hour === 17 || hour === 6) { overlayAlpha = 0.3; isNightTime = true; }
         } else if (timeMode === 'day') {
             hText('hud-time', '☀️ --:--');
-            let tb = hEl('hbtn-time'); if (tb) { tb.textContent = t('timeDay'); tb.style.background = '#e67e22'; }
+            hText('hbtn-time', t('timeDay')); setTimeBtn('hbtn-orange');
         } else if (timeMode === 'night') {
             hText('hud-time', '🌙 --:--');
-            let tb = hEl('hbtn-time'); if (tb) { tb.textContent = t('timeNight'); tb.style.background = '#2c3e50'; }
+            hText('hbtn-time', t('timeNight')); setTimeBtn('hbtn-night');
             overlayAlpha = 0.7; isNightTime = true;
         }
         nightOverlay.fillAlpha = overlayAlpha;
@@ -1181,18 +1209,16 @@ function create() {
         // --- HTML HUD updates (fixed overlay, immune to camera zoom) ---
         hText('v-score', score.toLocaleString());
         hText('v-gems',  premiumCoin);
-        hText('hud-lvl', `${t('lvl')} ${playerLevel}  (${t('expLabel')}: ${playerExp} / ${getExpRequired(playerLevel)})`);
+        let expReq = getExpRequired(playerLevel);
+        hText('hud-lvl-txt', `${t('lvl')} ${playerLevel}`);
+        hText('hud-exp-txt', `${t('expLabel')} ${playerExp} / ${expReq}`);
+        let expFill = hEl('hud-exp-fill'); if (expFill) expFill.style.width = Math.min(100, Math.max(0, playerExp / expReq * 100)) + '%';
         let questTxt = currentQuest.type === 'serve'  ? `📜 ${t('questLabel')} (${questStats.yokaiServed}/${currentQuest.target})` :
                        currentQuest.type === 'build'  ? `📜 ${t('questLabel')} (${questStats.buildCount}/${currentQuest.target})` :
                        currentQuest.type === 'expand' && currentQuest.key === 'qExpand' ? `📜 ${t('qExpand')} (${questStats.expandCount}/${currentQuest.target})` :
                                                          `📜 ${questDesc(currentQuest)}`;
         hText('hud-quest', questTxt);
-        // Build button: colour + label
-        let hBld = hEl('hbtn-build');
-        if (hBld) {
-            if (activeShopItem) { hBld.textContent = `🪑 ${activeShopItem.name[currentLang]}`; hBld.className = 'hbtn hbtn-purple'; }
-            else { hBld.textContent = isBuildMode ? t('modeBuild') : t('modeDemolish'); hBld.className = 'hbtn ' + (isBuildMode ? 'hbtn-green' : 'hbtn-red'); }
-        }
+        refreshBuildBtn(); // 建造 / 拆除 / 放置中的顏色、圖示、文字
     }
 
     selfRef.checkQuests = function() {
@@ -1742,6 +1768,7 @@ function create() {
         document.getElementById('login-today-reward').textContent = reward.label[currentLang] || reward.label['en'];
         document.getElementById('login-claim-btn').textContent = t('loginClaim');
         document.getElementById('login-modal-title').textContent = t('loginTitle');
+        hText('login-streak-lbl', t('loginStreak')); hText('login-days-lbl', t('loginDays')); hText('login-today-lbl', t('loginToday'));
         el.style.display = 'flex';
     }
 
@@ -1771,6 +1798,7 @@ function create() {
     }
 
     // --- [HTML UI 橋接 — 讓固定 HTML 按鈕呼叫 Phaser 內部函式] ---
+    window.hudRelabel = () => { if (isGameLoaded) { updateHTMLLang(); updateUI(); } }; // 圖示載入失敗時重套標籤
     window.GameAPI = {
         toggleBuild:  () => uiMode.emit('pointerdown'),
         openSettings: () => btnSettings.emit('pointerdown'),

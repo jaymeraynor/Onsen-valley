@@ -1,10 +1,32 @@
+/* ═══════════════════════════════════════════════════════════
+   Onsen Valley — 像素溫泉 UI
+   深藍底 (#151a33)、木牌/漆牌按鈕、金 (#f6c453) / 朱紅 (#d8432e) 點綴
+   像素斜面一律用疊 box-shadow（無模糊、圓角 ≤ 2px）
+   字型只用系統字型
+   ═══════════════════════════════════════════════════════════ */
+:root {
+    --navy: #151a33; --navy2: #232b57; --navy-dk: #0b0e1f;
+    --gold: #f6c453; --gold-dk: #8a6a1f;
+    --verm: #d8432e; --verm-dk: #7d1f14;
+    --wood: #8a5a2b; --wood-dk: #2a1a10;
+    --teal: #1f8f86; --cream: #f4ecd8; --dim: #9aa3c7;
+    --ui-font: "Noto Sans TC","PingFang TC","Microsoft JhengHei","Hiragino Sans","Yu Gothic","Malgun Gothic",system-ui,sans-serif;
+    --icon: 32px;       /* 16px 圖示 2x */
+    --col-top: 108px;   /* 左右按鈕欄的起點（要在資源/時間牌子下方） */
+}
 html, body {
     margin: 0;
     padding: 0;
     overflow: hidden;
     background-color: #0652dd;
-    font-family: 'Segoe UI', sans-serif;
+    font-family: var(--ui-font);
     touch-action: none;
+}
+/* 所有像素圖一律不平滑 */
+img, canvas, .hicon, .card-img {
+    image-rendering: -moz-crisp-edges;
+    image-rendering: crisp-edges;
+    image-rendering: pixelated;
 }
 /* Phaser parent — fixed, fills full viewport, gives RESIZE mode a concrete pixel size */
 #game-wrap {
@@ -57,7 +79,7 @@ canvas {
     color: #fff;
     font-size: clamp(14px, 2.5vw, 20px);
     font-weight: bold;
-    text-shadow: 1px 1px 4px #5e3a2c, 0 0 12px rgba(255,220,180,0.5);
+    text-shadow: 2px 2px 0 #2a1a10;
     letter-spacing: 0.08em;
     animation: loading-pulse 0.9s ease-in-out infinite alternate;
 }
@@ -66,20 +88,19 @@ canvas {
     to   { opacity: 0.4; }
 }
 
-/* 進度條 */
+/* 進度條（像素風：深色框 + 金色分段填充） */
 #loading-bar-wrap {
     width: clamp(160px, 40vw, 320px);
-    height: 8px;
-    background: rgba(255,255,255,0.2);
-    border-radius: 4px;
+    height: 14px;
+    background: var(--navy-dk);
+    box-shadow: 0 0 0 2px var(--wood-dk), 0 0 0 4px var(--gold);
     overflow: hidden;
 }
 #loading-bar-fill {
     height: 100%;
     width: 0%;
-    background: linear-gradient(90deg, #ff9ff3, #ffeaa7);
-    border-radius: 4px;
-    transition: width 0.3s ease;
+    background: repeating-linear-gradient(90deg, var(--gold) 0 8px, #c8922a 8px 10px);
+    transition: width 0.3s steps(8);
 }
 
 /* 舊的點擊按鈕保留但隱藏（邏輯改為自動進入） */
@@ -88,7 +109,7 @@ canvas {
 }
 
 /* =========================================================
-   固定 HTML UI 按鈕 — 完全在 Phaser canvas 之外，不受鏡頭縮放影響
+   固定 HTML UI — 完全在 Phaser canvas 之外，不受鏡頭縮放影響
    ========================================================= */
 #html-ui {
     position: fixed;
@@ -96,230 +117,326 @@ canvas {
     width: 100vw; height: 100vh;
     pointer-events: none;  /* overlay自身不阻擋點擊 */
     z-index: 200;           /* 高於 canvas，低於 panels/loading */
-    display: none;          /* hidden until game loads */
+    display: none;          /* hidden until game loaded */
+    font-family: var(--ui-font);
 }
 
-/* 左側導覽按鈕群 */
+/* HUD 圖示：16px 原圖放大 2x（手機 1.5x） */
+.hicon { width: var(--icon); height: var(--icon); flex: none; display: block; }
+.hicon-emoji { width: var(--icon); height: var(--icon); flex: none; display: block; font-size: calc(var(--icon) * .75); line-height: var(--icon); text-align: center; }
+
+/* 牌子（資源 / 時間 / 等級 / 儲存提示）：深藍底 + 金色內框 + 黑色外框 */
+.plaque {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--navy);
+    color: var(--cream);
+    font-weight: bold;
+    font-size: 16px;
+    padding: 4px 12px 4px 8px;
+    border-radius: 2px;
+    box-shadow: 0 0 0 2px var(--navy-dk), inset 0 0 0 2px var(--gold-dk), inset 0 -3px 0 rgba(0,0,0,.35), 2px 4px 0 2px rgba(0,0,0,.35);
+    text-shadow: 2px 2px 0 rgba(0,0,0,.8);
+    white-space: nowrap;
+}
+
+/* 左側導覽按鈕群（含任務 + 遠征）；空間不夠時自動排成第二欄 */
 #html-ui-left {
     position: absolute;
-    top: 60px; left: 12px;
+    top: var(--col-top); left: 12px;
     display: flex;
-    flex-direction: column;
-    gap: 7px;
+    flex-flow: column wrap;
+    align-content: flex-start;
+    gap: 8px;
+    max-height: calc(100vh - var(--col-top) - 14px);
     pointer-events: all;
 }
 
 /* 右側導覽按鈕群 */
 #html-ui-right {
     position: absolute;
-    top: 60px; right: 12px;
+    top: var(--col-top); right: 12px;
     display: flex;
-    flex-direction: column;
-    gap: 7px;
+    flex-flow: column wrap;
+    align-content: flex-end;
+    gap: 8px;
+    max-height: calc(100vh - var(--col-top) - 14px);
     pointer-events: all;
-    align-items: flex-end;
 }
 
-/* 按鈕通用樣式 */
+/* ── 木牌/漆牌按鈕 ───────────────────────────────────────── */
 .hbtn {
-    display: block;
-    font-size: 14px;
-    font-family: 'Segoe UI', 'Microsoft JhengHei', sans-serif;
+    --bg: var(--wood);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    box-sizing: border-box;
+    font-size: 15px;
+    font-family: var(--ui-font);
     font-weight: bold;
     border: none;
-    border-radius: 5px;
-    padding: 8px 14px;
+    border-radius: 2px;
+    padding: 6px 14px 6px 10px;
     cursor: pointer;
-    color: #fff;
-    text-shadow: 1px 1px 3px rgba(0,0,0,0.7);
-    box-shadow: 0 2px 6px rgba(0,0,0,0.45);
+    color: var(--cream);
+    background: var(--bg);
+    text-shadow: 2px 2px 0 rgba(26,15,8,.85);
+    /* 外框 2px 深色 + 下緣厚度 + 內側上亮/下暗斜面 */
+    box-shadow: 0 0 0 2px var(--wood-dk), 0 4px 0 2px var(--wood-dk), inset 0 -3px 0 rgba(0,0,0,.35), inset 0 2px 0 rgba(255,255,255,.18);
+    margin-bottom: 4px;
     white-space: nowrap;
-    transition: filter 0.1s, transform 0.08s;
     -webkit-tap-highlight-color: transparent;
 }
-.hbtn:active  { transform: scale(0.93); filter: brightness(0.85); }
-.hbtn:disabled { opacity: 0.45; cursor: default; transform: none; }
+.hbtn:hover  { filter: brightness(1.12); }
+/* 按下：往下 2px、下緣厚度與下斜面消失 */
+.hbtn:active {
+    transform: translateY(2px);
+    filter: brightness(.95);
+    box-shadow: 0 0 0 2px var(--wood-dk), 0 2px 0 2px var(--wood-dk), inset 0 2px 0 rgba(255,255,255,.12);
+}
+.hbtn:disabled { opacity: 0.5; cursor: default; filter: grayscale(.4); transform: none; }
+.hbtn .hlabel { line-height: 1.1; }
+/* 圖示載入失敗：沒有圖示了，標籤要一定看得到（含 emoji） */
+.hbtn.noicon .hlabel, .plaque.noicon .hlabel { display: inline !important; }
 
-/* 個別顏色 */
-.hbtn-green  { background: #27ae60; }
-.hbtn-gray   { background: #2c3e50; }
-.hbtn-purple { background: #8e44ad; }
-.hbtn-orange { background: #d35400; }
-.hbtn-teal   { background: #16a085; }
-.hbtn-indigo { background: #2980b9; }
-.hbtn-red    { background: #c0392b; }
-.hbtn-pink   { background: #e84393; padding: 3px 7px; font-size: 12px; }
-.hbtn-gold   { background: linear-gradient(135deg, #f39c12, #e67e22); box-shadow: 0 2px 8px rgba(243,156,18,0.5); }
+/* 個別顏色（漆色） */
+.hbtn-green  { --bg: #2f8f4e; }
+.hbtn-gray   { --bg: #3a4378; }
+.hbtn-night  { --bg: #1b2250; }
+.hbtn-purple { --bg: #6b4aa0; }
+.hbtn-orange { --bg: #b8631f; }
+.hbtn-teal   { --bg: #1f8f86; }
+.hbtn-indigo { --bg: #3558a8; }
+.hbtn-red    { --bg: var(--verm); }
+.hbtn-pink   { --bg: #c2417a; min-height: 0; padding: 3px 8px; font-size: 13px; margin: 0 0 4px; }
+.hbtn-gold   { --bg: #c8922a; color: #2a1a10; text-shadow: 1px 1px 0 rgba(255,236,170,.6); box-shadow: 0 0 0 2px var(--wood-dk), 0 4px 0 2px var(--wood-dk), inset 0 -3px 0 rgba(0,0,0,.3), inset 0 2px 0 rgba(255,255,255,.35); }
+.hbtn-gold:active { box-shadow: 0 0 0 2px var(--wood-dk), 0 2px 0 2px var(--wood-dk), inset 0 2px 0 rgba(255,255,255,.25); }
 
 /* ══ 全屏 Modal 通用 ══════════════════════════════════════════════ */
 .modal-overlay {
     position: fixed;
     top: 0; left: 0; width: 100vw; height: 100vh;
-    background: rgba(0,0,0,0.78);
+    background: rgba(5,7,15,0.8);
     z-index: 6000;
     display: flex;
     align-items: center;
     justify-content: center;
     pointer-events: all;
+    font-family: var(--ui-font);
 }
+/* 漆框面板：深藍底 + 金色雙框；標題是朱紅色橫幅 */
 .modal-panel {
-    background: linear-gradient(160deg, #2d3436, #1e272e);
-    border: 2px solid #636e72;
-    border-radius: 14px;
-    padding: 24px 20px 20px;
+    background: var(--navy);
+    border: none;
+    border-radius: 2px;
+    padding: 0 20px 20px;
     max-width: 520px;
     width: 92vw;
-    color: #fff;
+    box-sizing: border-box;
+    color: var(--cream);
     text-align: center;
-    box-shadow: 0 8px 40px rgba(0,0,0,0.7);
+    box-shadow: 0 0 0 3px var(--wood-dk), 0 0 0 6px var(--gold), 0 0 0 9px var(--wood-dk), 0 12px 0 9px rgba(0,0,0,.4);
 }
-.modal-panel h2 { margin: 0 0 14px; font-size: 20px; color: #fbc531; }
+.modal-panel h2 {
+    margin: 0 -20px 16px;
+    padding: 12px 10px 10px;
+    font-size: 22px;
+    color: var(--gold);
+    background: var(--verm);
+    border-bottom: 3px solid var(--wood-dk);
+    box-shadow: inset 0 2px 0 rgba(255,255,255,.25), inset 0 -4px 0 rgba(0,0,0,.25);
+    text-shadow: 2px 2px 0 #1a0f08;
+}
 
 /* ── 每日登入 ─────────────────────────────────────── */
-.login-streak-line { font-size: 14px; color: #fdcb6e; margin-bottom: 12px; }
+.login-streak-line { font-size: 15px; font-weight: bold; color: var(--gold); margin-bottom: 12px; text-shadow: 1px 1px 0 #000; }
 #login-day-grid {
     display: grid;
     grid-template-columns: repeat(7, 1fr);
-    gap: 5px;
+    gap: 6px;
     margin: 0 0 14px;
 }
 .login-day-box {
-    background: #34495e;
-    border-radius: 7px;
+    background: var(--navy2);
+    border-radius: 2px;
     padding: 6px 2px;
-    border: 2px solid #4a6274;
-    font-size: 11px;
+    box-shadow: 0 0 0 2px var(--navy-dk), inset 0 0 0 2px #3a4378;
+    font-size: 12px;
 }
-.login-day-box.today  { border-color: #f1c40f; background: #2c2a07; }
-.login-day-box.claimed{ border-color: #27ae60; background: #0a2416; opacity: 0.75; }
-.login-day-num  { font-size: 9px; color: #b2bec3; }
+.login-day-box.today  { background: #3a2f10; box-shadow: 0 0 0 2px var(--navy-dk), inset 0 0 0 2px var(--gold); }
+.login-day-box.claimed{ background: #12301f; box-shadow: 0 0 0 2px var(--navy-dk), inset 0 0 0 2px #2f8f4e; opacity: 0.8; }
+.login-day-num  { font-size: 11px; color: var(--dim); }
 .login-day-icon { font-size: 20px; margin: 2px 0; }
-.login-day-lbl  { font-size: 9px; color: #dfe6e9; }
-.login-today-label { font-size: 14px; margin-bottom: 14px; color: #b2bec3; }
-.modal-claim-btn { font-size: 16px; padding: 10px 28px; }
+.login-day-lbl  { font-size: 11px; color: var(--cream); }
+.login-today-label { font-size: 15px; margin-bottom: 14px; color: var(--dim); }
+.login-today-label strong { color: var(--gold); }
+.modal-claim-btn { font-size: 16px; padding: 10px 28px; margin: 0 auto 4px; justify-content: center; }
 
 /* ── 召喚(抽卡) ───────────────────────────────────── */
-.gacha-panel { max-width: 560px; max-height: 92vh; overflow-y: auto; box-sizing: border-box; }
-.gacha-pity-bar { font-size: 13px; color: #a29bfe; margin-bottom: 10px; }
+.gacha-panel { max-width: 560px; max-height: 92vh; overflow-y: auto; }
+.gacha-pity-bar { font-size: 14px; font-weight: bold; color: #b7a8ff; margin-bottom: 10px; }
 #gacha-result-area {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 10px;
     justify-content: center;
     min-height: 100px;
     margin-bottom: 10px;
     max-height: 55vh;
     overflow-y: auto;
-    padding-top: 8px;
+    padding: 8px 6px 6px;
 }
 .gacha-card {
     width: 78px;
-    background: #2d3436;
-    border-radius: 10px;
+    background: var(--navy2);
+    border-radius: 2px;
     padding: 10px 4px 6px;
-    border: 2px solid #636e72;
+    /* R：單層藍框 */
+    box-shadow: 0 0 0 2px var(--navy-dk), 0 0 0 4px #4a90d9, 0 0 0 6px var(--navy-dk);
     animation: card-pop 0.35s cubic-bezier(.34,1.56,.64,1) both;
     position: relative;
+    margin: 4px;
 }
-.gacha-card.ssr { border-color: #f1c40f; box-shadow: 0 0 14px #f1c40f99; background: #1a1600; }
-.gacha-card.sr  { border-color: #a29bfe; box-shadow: 0 0 10px #a29bfe66; background: #12103a; }
-.gacha-card.r   { border-color: #74b9ff; }
-.gacha-card .card-img { width: 96px; max-width: 100%; height: 96px; object-fit: contain; image-rendering: pixelated; display: block; margin: 0 auto; }
+/* SR：紫色雙框 */
+.gacha-card.sr  { background: #1d1850; box-shadow: 0 0 0 2px var(--navy-dk), 0 0 0 4px #a29bfe, 0 0 0 6px var(--navy-dk), 0 0 0 8px #6c5ce7, 0 0 0 10px var(--navy-dk); margin: 6px; }
+/* SSR：金色雙框 + 斜紋閃光底 */
+.gacha-card.ssr {
+    background: #2a2108 repeating-linear-gradient(45deg, rgba(246,196,83,.16) 0 4px, transparent 4px 8px);
+    box-shadow: 0 0 0 2px var(--navy-dk), 0 0 0 4px var(--gold), 0 0 0 6px var(--navy-dk), 0 0 0 8px #fff2b0, 0 0 0 10px var(--navy-dk);
+    margin: 6px;
+}
+.gacha-card .card-img { width: 96px; max-width: 100%; height: 96px; object-fit: contain; display: block; margin: 0 auto; }
 @media (max-height: 700px) { .gacha-card .card-img { width: 64px; height: 64px; } }
 .gacha-card .card-emoji { font-size: 28px; display: block; }
-.gacha-card .card-name  { font-size: 10px; color: #dfe6e9; margin: 4px 0 2px; word-break: break-all; }
-.gacha-card .card-rarity{ font-size: 10px; font-weight: bold; }
-.gacha-card .card-rarity.ssr { color: #f1c40f; }
-.gacha-card .card-rarity.sr  { color: #a29bfe; }
+.gacha-card .card-name  { font-size: 12px; font-weight: bold; color: var(--cream); margin: 4px 0 2px; word-break: break-all; }
+.gacha-card .card-rarity{ font-size: 12px; font-weight: bold; }
+.gacha-card .card-rarity.ssr { color: var(--gold); }
+.gacha-card .card-rarity.sr  { color: #b7a8ff; }
 .gacha-card .card-rarity.r   { color: #74b9ff; }
-.card-new { position: absolute; top: -6px; right: -6px; background: #e74c3c; color: #fff; font-size: 8px; padding: 2px 4px; border-radius: 4px; font-weight: bold; }
+.card-new { position: absolute; top: -9px; right: -9px; background: var(--verm); color: #fff; font-size: 11px; padding: 2px 5px; border-radius: 0; font-weight: bold; box-shadow: 0 0 0 2px var(--wood-dk); text-shadow: 1px 1px 0 #000; }
 @keyframes card-pop {
     from { transform: scale(0.3) rotateY(80deg); opacity: 0; }
     to   { transform: scale(1)   rotateY(0deg);  opacity: 1; }
 }
-.gacha-rates  { font-size: 11px; color: #b2bec3; margin-bottom: 12px; }
-.gacha-btns   { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-bottom: 10px; }
-.modal-close-btn { font-size: 13px; padding: 7px 20px; }
+.gacha-rates  { font-size: 12px; color: var(--dim); margin-bottom: 12px; }
+.gacha-btns   { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-bottom: 10px; }
+.gacha-btns .hbtn { justify-content: center; }
+.modal-close-btn { font-size: 14px; padding: 7px 20px; margin: 0 auto 4px; justify-content: center; }
 
 /* ── HUD 元素定位 ─────────────────────────────── */
 
 /* 資源：左上 */
 #hud-res {
     position: fixed;
-    top: 12px; left: 12px;
-    display: flex; flex-direction: column; gap: 4px;
+    top: 10px; left: 10px;
+    display: flex; flex-direction: column; gap: 8px;
     pointer-events: all;
-    color: #fff;
-    font-size: 15px;
-    font-weight: bold;
-    text-shadow: 1px 1px 3px #000;
 }
-#hud-gems { display: flex; align-items: center; gap: 6px; }
+#hud-score, #hud-gems { min-width: 96px; font-size: 18px; min-height: 40px; box-sizing: border-box; color: var(--gold); }
+#hud-gems { gap: 8px; }
 
-/* 玩家等級：頂部中央 */
+/* 玩家等級 + 經驗條：頂部中央 */
 #hud-lvl {
     position: fixed;
-    top: 12px; left: 50%; transform: translateX(-50%);
-    color: #55efc4;
-    font-size: 15px;
-    font-weight: bold;
-    background: rgba(45,52,54,0.85);
-    padding: 5px 12px;
-    border-radius: 5px;
-    white-space: nowrap;
-    text-shadow: 1px 1px 3px #000;
+    top: 10px; left: 50%; transform: translateX(-50%);
+    flex-direction: column; align-items: stretch; gap: 3px;
+    padding: 5px 12px 5px;
+    min-width: 150px; max-width: 220px; box-sizing: border-box;
     pointer-events: none;
+    text-align: center;
 }
+#hud-lvl-txt { font-size: 16px; color: #55efc4; line-height: 1.1; }
+/* 像素經驗條：深色槽 + 金色填充 + 分段線 */
+#hud-exp { position: relative; height: 12px; background: var(--navy-dk); box-shadow: 0 0 0 2px var(--wood-dk); overflow: hidden; }
+#hud-exp-fill { display: block; height: 100%; width: 0%; background: linear-gradient(var(--gold) 0 60%, #c8922a 60%); transition: width .3s steps(6); }
+#hud-exp::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 9px, rgba(11,14,31,.55) 9px 11px); }
+#hud-exp-txt { font-size: 12px; color: var(--dim); line-height: 1.1; }
 
 /* 時間：右上 */
 #hud-time-wrap {
     position: fixed;
-    top: 12px; right: 12px;
-    display: flex; flex-direction: column; align-items: flex-end; gap: 5px;
+    top: 10px; right: 10px;
+    display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
     pointer-events: all;
 }
-#hud-time {
-    color: #fff;
-    font-size: 15px;
-    font-weight: bold;
-    text-shadow: 1px 1px 3px #000;
-    pointer-events: none;
-}
+#hud-time { min-height: 40px; box-sizing: border-box; pointer-events: none; font-size: 18px; }
+#hbtn-time { min-height: 36px; font-size: 14px; padding: 4px 12px; }
 
-/* 任務 + 遠征：左側按鈕下方 */
+/* 任務（卷軸紙）+ 遠征：在左側按鈕欄內 */
 #hud-bl {
-    position: fixed;
-    top: 210px; left: 12px;
-    display: flex; flex-direction: column; gap: 6px;
+    display: flex; flex-direction: column; gap: 8px;
     pointer-events: all;
 }
 #hud-quest {
-    color: #b2bec3;
-    font-size: 13px;
-    background: rgba(0,0,0,0.75);
-    padding: 5px 10px;
-    border-radius: 5px;
+    display: flex; align-items: center; gap: 8px;
+    color: #3b2a14;
+    font-size: 14px;
+    font-weight: bold;
+    line-height: 1.25;
+    background: #efdfb4;
+    padding: 6px 10px 6px 8px;
+    border-radius: 2px;
+    border-top: 4px solid var(--wood);
+    border-bottom: 4px solid var(--wood);
+    box-shadow: 0 0 0 2px var(--wood-dk), inset 0 0 0 2px #c9a86a, 2px 4px 0 2px rgba(0,0,0,.3);
     pointer-events: none;
-    max-width: 180px;
+    max-width: 190px;
+    box-sizing: border-box;
 }
+#hud-quest .hlabel { white-space: normal; overflow-wrap: anywhere; }
 
 /* 存檔提示：右下 */
 #hud-save {
     position: fixed;
     bottom: 10px; right: 10px;
-    color: #bdc3c7;
+    background: var(--navy);
+    color: var(--cream);
     font-size: 12px;
-    background: rgba(0,0,0,0.6);
+    font-weight: bold;
     padding: 4px 8px;
-    border-radius: 4px;
+    border-radius: 2px;
+    box-shadow: 0 0 0 2px var(--navy-dk), inset 0 0 0 2px var(--gold-dk);
     pointer-events: none;
 }
 
-/* 建造取消：頂部中央 */
+/* 建造取消：頂部中央（經驗牌子下方） */
 #hud-cancel {
     position: fixed;
-    top: 65px; left: 50%; transform: translateX(-50%);
+    top: 76px; left: 50%; transform: translateX(-50%);
     pointer-events: all;
+}
+
+/* ── 手機 / 小螢幕 ─────────────────────────────────────── */
+@media (max-width: 480px), (max-height: 480px) {
+    :root { --icon: 24px; --col-top: 84px; }  /* 圖示 1.5x */
+    .plaque { font-size: 14px; padding: 2px 8px 2px 6px; gap: 6px; }
+    #hud-res { top: 8px; left: 8px; gap: 6px; }
+    #hud-score, #hud-gems { min-width: 78px; min-height: 32px; font-size: 15px; }
+    #hud-time-wrap { top: 8px; right: 8px; gap: 6px; }
+    #hud-time { min-height: 32px; font-size: 14px; }
+    #hbtn-time { min-height: 30px; font-size: 13px; padding: 2px 8px; }
+    #hud-lvl { top: 8px; min-width: 0; width: 132px; max-width: 132px; padding: 3px 6px; }
+    #hud-lvl-txt { font-size: 13px; }
+    #hud-exp { height: 10px; }
+    #hud-cancel { top: 70px; }
+    #html-ui-left { left: 8px; gap: 6px; }
+    #html-ui-right { right: 8px; gap: 6px; }
+    .hbtn { min-height: 36px; font-size: 13px; padding: 4px 8px 4px 6px; gap: 6px; }
+    #hud-quest { font-size: 12px; max-width: 150px; padding: 4px 8px 4px 6px; }
+    .modal-panel h2 { font-size: 18px; }
+    .gacha-card { margin: 8px; }
+}
+@media (max-width: 400px) {
+    #hud-exp-txt { display: none; }       /* 手機窄螢幕：只留經驗條 */
+}
+/* 橫向手機（高度很矮）：導覽按鈕只留圖示，標籤隱藏（圖示載入失敗時仍會顯示） */
+@media (max-height: 420px) {
+    .hbtn.nav .hlabel { display: none; }
+    .hbtn.nav { padding: 4px 6px; }
+    #hud-exp-txt { display: none; }
+    #hud-cancel { top: 54px; }
+    .modal-panel { padding-bottom: 12px; }
+    .login-streak-line, .login-today-label { margin-bottom: 8px; }
 }
 
 /* 載入畫面 — 飄落的櫻花 */
