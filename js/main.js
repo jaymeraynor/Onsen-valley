@@ -1295,12 +1295,15 @@ function create() {
         } else { activeShopItem = null; hShow('hud-cancel', false); refreshBuildBtn(); showFloatingText(p.worldX, p.worldY, t('toastNoFunds'), '#ff7675'); }
     }
 
+    const worldPresses = new Set(); // 被世界接受的按壓（pointer id）；被面板/guard 擋下的不在其中
     this.input.on('pointerdown', (p) => {
         if(!isGameLoaded) return;
+        worldPresses.delete(p.id);
         if (panelPointers.has(p.id) && panelPointers.get(p.id) === p.downTime) return; // 從面板按鈕開始的手勢
         panelPointers.delete(p.id);
         if (anyPanelOpen()) { panelPointers.set(p.id, p.downTime); return; } // 從面板（暗幕）開始的手勢
         if (performance.now() < uiClickGuard) return; // 剛按過面板按鈕：這次點擊不算世界點擊
+        worldPresses.add(p.id);
         pointerDownPos.x = p.x; pointerDownPos.y = p.y; lastDragGrid = { x: -1, y: -1 };
         lastPanX = p.x; lastPanY = p.y; // seed pan tracker
         if (activeShopItem && !anyPanelOpen()) attemptPlaceItem(p);
@@ -1313,7 +1316,8 @@ function create() {
         if (gx >= 0 && gx < gridSize && gy >= 0 && gy < gridSize) { cursor.setVisible(true); cursor.setPosition(offsetX + (gx-gy)*halfWidth, offsetY + (gx+gy)*halfHeight - 16); } else { cursor.setVisible(false); }
 
         if (panelPointers.has(p.id)) { if (p.isDown) { lastPanX = -1; lastPanY = -1; return; } panelPointers.delete(p.id); } // 面板手勢：不拖曳地圖
-        if (selfRef.input.pointer1.isDown && selfRef.input.pointer2.isDown && !panelPointers.has(selfRef.input.pointer1.id) && !panelPointers.has(selfRef.input.pointer2.id)) {
+        if (p.isDown && !worldPresses.has(p.id)) { lastPanX = -1; lastPanY = -1; return; } // 被擋下的按壓：不作用於地圖
+        if (selfRef.input.pointer1.isDown && selfRef.input.pointer2.isDown && worldPresses.has(selfRef.input.pointer1.id) && worldPresses.has(selfRef.input.pointer2.id) && !panelPointers.has(selfRef.input.pointer1.id) && !panelPointers.has(selfRef.input.pointer2.id)) {
             let dist = Phaser.Math.Distance.Between(selfRef.input.pointer1.x, selfRef.input.pointer1.y, selfRef.input.pointer2.x, selfRef.input.pointer2.y);
             if (pinchStartDist === -1) { pinchStartDist = dist; initialZoom = selfRef.cameras.main.zoom; } 
             else { let scale = dist / pinchStartDist; selfRef.cameras.main.setZoom(Phaser.Math.Clamp(initialZoom * scale, 0.5, 3.0)); }
@@ -1332,6 +1336,9 @@ function create() {
         } else { pinchStartDist = -1; lastPanX = -1; lastPanY = -1; }
     });
 
+    this.input.on('pointerupoutside', (p) => { worldPresses.delete(p.id); });
+    this.input.on('gameout', () => { worldPresses.clear(); pinchStartDist = -1; lastPanX = -1; lastPanY = -1; });
+
     this.input.on('wheel', (pointer, gameObjects, deltaX, deltaY, deltaZ) => {
         if(!isGameLoaded) return;
         let cam = selfRef.cameras.main;
@@ -1342,7 +1349,9 @@ function create() {
     this.input.on('pointerup', function (p) {
         if(!isGameLoaded) return;
         pinchStartDist = -1; lastDragGrid = { x: -1, y: -1 }; lastPanX = -1; lastPanY = -1;
+        let accepted = worldPresses.delete(p.id);
         if (panelPointers.delete(p.id)) return; // 面板手勢結束：不算世界點擊
+        if (!accepted) return; // 被擋下的按壓：放開不算世界點擊
         if (performance.now() < uiClickGuard) return;
         // Scale drag-rejection threshold with zoom: at zoom=3 a 5-world-pixel tremor = 15 screen px → wrongly rejected.
         // Use world-space distance so tolerance stays ~12 world pixels regardless of zoom level.
@@ -1354,7 +1363,7 @@ function create() {
         let tapIsoX = (p.worldX - offsetX) / halfWidth; let tapIsoY = (p.worldY - offsetY) / halfHeight;
         let clickGx = Math.floor((tapIsoY + tapIsoX) / 2); let clickGy = Math.floor((tapIsoY - tapIsoX) / 2);
 
-        let exactPool = null;
+        let exactPool = null, exactOrd = -1;
         for (let pool of pools) {
             let hit, img = pool.graphics && pool.graphics.pxImg;
             if (img && img.visible) { // 像素圖池：用縮放後、錨在磚底角的菱形範圍判定
@@ -1373,7 +1382,11 @@ function create() {
                 let hitY = pool.state === 'ready' ? pool.screenY - 15 : pool.screenY + 16;
                 hit = Phaser.Math.Distance.Between(p.worldX, p.worldY, pool.screenX, hitY) < 35;
             }
-            if (hit && (!exactPool || pool.graphics.depth >= exactPool.graphics.depth)) exactPool = pool; // 重疊時取繪製順序在上的
+            if (hit) {
+                let g = pool.graphics, vis = (g.pxImg && g.pxImg.visible) ? g.pxImg : g; // 實際畫出的物件
+                let ord = selfRef.children.getIndex(vis);
+                if (!exactPool || g.depth > exactPool.graphics.depth || (g.depth === exactPool.graphics.depth && ord >= exactOrd)) { exactPool = pool; exactOrd = ord; } // 重疊時取繪製順序在上的（同深度比顯示清單順序）
+            }
         }
         if (exactPool) { clickGx = exactPool.gridX; clickGy = exactPool.gridY; }
 
