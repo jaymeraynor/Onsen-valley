@@ -300,7 +300,7 @@ function grassTint(x, y) {
 // ---- 河流網絡（v1.0.53；與 work/painted/render.py 1:1，函式/常數同名 snake↔camel）----
 // 由狀態 -3/-4 的格子（4 連通）建鏈：端點/匯流點（度數 != 2，或瀑布格）之間為一條鏈；以格子中心為折線（地面座標，格 (x,y) 中心 = (x,y)），
 // 兩端加延伸（瀑布→山側邊中點；入海→邊中點與海內 0.6 格），Chaikin 磨圓、等弧長重採樣（自鏈起點量起，跨分塊連續），再算每點法線/寬度/透明度/UV。
-const RIV_HQ = 0.46, RIV_QW = 0.62, RIV_DS = 1 / 6, RIV_REPEAT = 5.0, RIV_CHAIKIN = 3, STONE_STEP = 0.8, SEA_EXT = 1.1;
+const RIV_HQ = 0.56, RIV_QW = 0.62, RIV_DS = 1 / 6, RIV_REPEAT = 5.0, RIV_CHAIKIN = 3, STONE_STEP = 0.8, SEA_EXT = 1.1;
 const FALL_FOOT = 0.34;   // 瀑布落水點 / 泡沫中心：自瀑布格中心朝山的距離（格），在河軸線上（圖集泡沫幀同值）
 const FRONT_S = 0.4, FRONT_FADE = 0.2; // 瀑布端：河帶前 FRONT_S 格（+淡出，共 0.6 格）再畫一份為「物件」，只蓋住來源山精靈（深度見 D_FALL）
 const RIV_VIS = 0.86, RIV_VIS_LIM = 0.15, RIV_WMIN = 0.4; // 河帶貼圖「可見 alpha 包絡」半寬 = RIV_VIS * 四邊形半寬（alpha >= 0.12 的最遠列，量測自圖集河帶）；可見處離開河流格聯集上限（格）；寬度下限倍率
@@ -709,7 +709,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.53`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.54`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -795,8 +795,35 @@ function layoutPanels() {
             if (r && r.width > 0) { ax = r.left - 30; ay = r.top + r.height / 2; }
             else { ax = W - 90; ay = 100; }
         }
+        else {
+            let g = tutorialTargetTile();
+            if (g) {
+                let cam = selfRef.cameras.main, z = cam.zoom, cx = cam.width / 2, cy = cam.height / 2;
+                let wx = offsetX + (g[0] - g[1]) * halfWidth, wy = offsetY + (g[0] + g[1]) * halfHeight - 24;
+                ax = cx + (wx - (cam.scrollX + cx)) * z; ay = cy + (wy - (cam.scrollY + cy)) * z;
+            }
+        }
         placeFixed(guideFinger, ax, ay);
     }
+}
+// 教學手指目標：起始島中心附近最近的可建造草地格（已解鎖、status 0、無水池/裝飾/圍牆；與點擊建造的判定一致）
+let tutTile = null;
+function tutorialTargetTile() {
+    if (tutTile) {
+        let [x, y] = tutTile, t0 = mapData[y] && mapData[y][x];
+        if (t0 && t0.unlocked && t0.status === 0 && !pools.some(p => p.gridX === x && p.gridY === y) && !decors.some(d => d.gx === x && d.gy === y)) return tutTile;
+        tutTile = null;
+    }
+    let best = null, bd = Infinity;
+    for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) {
+        let tl = mapData[y][x];
+        if (!tl.unlocked || tl.status !== 0) continue;
+        let d = Math.hypot(x - centerGrid, y - centerGrid);
+        if (d >= bd) continue;
+        if (pools.some(p => p.gridX === x && p.gridY === y) || decors.some(dd => dd.gx === x && dd.gy === y)) continue;
+        bd = d; best = [x, y];
+    }
+    return (tutTile = best);
 }
 
 function pAdd(c, o) { if (o.setScrollFactor) o.setScrollFactor(0); c.add(o); return o; }
@@ -983,9 +1010,9 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.53'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.54'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.53', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.54', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -2500,7 +2527,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.53" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.54" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
