@@ -57,10 +57,212 @@ let tilePool = [], fogPool = [], signPool = [], villagePool = [];
 let activeTiles = [], activeFogs = [], activeSigns = [], activeVillages = [];
 let mapData = [];
 const DEBUG_MODE = new URLSearchParams(location.search).get('debug') === '1';
+// 連續地面圖層（v1.0.51）：每 16x16 格一個 Blitter，快取並以 LRU 回收
+const TCHUNK = 16, TCHUNK_MAX = 64;
+let terrainSeamless = false;      // px_terrain 與山/瀑布貼圖都載入成功才啟用；否則走舊的逐格貼圖
+let terrainChunks = new Map();    // key cy*1000+cx -> { bl, vis }
+let terrainViewKey = '';          // 可見範圍沒變就不重新評估
+let terrainVisible = [];
+let mtPool = [], activeMt = [], cascadePool = [], activeCascades = [], glintPool = [], glintList = [];
 let terrainOverrides = []; // [x,y] tiles forced buildable (migrated seedless saves)
 let mapSeed = null; // 固定地形種子（存檔會保留）
 // Deterministic PRNG so terrain is identical on every load
 function mulberry32(a) { return function() { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+// ---- 地形雜訊與生成輔助（v1.0.51；與 work/seamless/terrain_ref.py 1:1 對應）----
+function hash2(ix, iy, s) {
+    let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(s, 1442695041)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+}
+function vnoise(x, y, s) {
+    let x0 = Math.floor(x), y0 = Math.floor(y);
+    let tx = x - x0, ty = y - y0;
+    tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty);
+    let a = hash2(x0, y0, s), b = hash2(x0 + 1, y0, s), c = hash2(x0, y0 + 1, s), d = hash2(x0 + 1, y0 + 1, s);
+    return (a + (b - a) * tx) * (1 - ty) + (c + (d - c) * tx) * ty;
+}
+function fbm(x, y, s) { // 3 octaves, 0..1; domain rotated to hide value-noise lattice lines
+    let rx = x * 0.8 - y * 0.6, ry = x * 0.6 + y * 0.8;
+    return vnoise(rx, ry, s) * 0.57 + vnoise(rx * 2.03, ry * 2.03, s + 17) * 0.29 + vnoise(rx * 4.11, ry * 4.11, s + 31) * 0.14;
+}
+const MT_SCALE = 20.0, MT_RIDGE = 0.86, MT_REGION = 0.52, MT_COAST = 14, START_HALF = 30, START_MARGIN = 3;
+const RIVERS_PER_R = 1 / 25, RIVER_MIN_SPACING = 18, RIVER_MAX_LEN = 500;
+function inStart(x, y, m) { m = m || 0; return Math.abs(x - centerGrid) <= START_HALF + m && Math.abs(y - centerGrid) <= START_HALF + m; }
+
+// 河流：以「山前」為瀑布起點，沿大致向外的方向蜿蜒走到海或併入另一條河
+function walkRiver(sx, sy, icx, icy, sN) {
+    let path = [[sx, sy]], seen = new Set([sy * gridSize + sx]);
+    let x = sx, y = sy;
+    const NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    for (let step = 0; step < RIVER_MAX_LEN; step++) {
+        let ox = x - icx, oy = y - icy, L = Math.hypot(ox, oy) || 1;
+        let ang = Math.atan2(oy / L, ox / L) + (fbm(x / 18.0, y / 18.0, sN + 303) - 0.5) * 5.0 + (vnoise(x / 5.0, y / 5.0, sN + 313) - 0.5) * 3.2;
+        let dx = Math.cos(ang), dy = Math.sin(ang);
+        let bx = -1, by = -1, bestS = -1e9;
+        for (let i = 0; i < 4; i++) {
+            let nx = x + NB[i][0], ny = y + NB[i][1];
+            if (nx < 1 || ny < 1 || nx >= gridSize - 1 || ny >= gridSize - 1 || seen.has(ny * gridSize + nx)) continue;
+            let st = mapData[ny][nx].status;
+            if (st === -7 || st === -8) return path.length >= 6 ? path : null; // 到海 → 河口
+            if (st === -3 || st === -4) return path.length >= 4 ? path : null; // 併入另一條河
+            if ((st !== 0 && st !== -6) || inStart(nx, ny, 1)) continue;
+            // 不碰自己先前的格子（保持 1 格寬）
+            let touch = false;
+            for (let j = 0; j < 4; j++) {
+                let ax = nx + NB[j][0], ay = ny + NB[j][1];
+                if ((ax !== x || ay !== y) && seen.has(ay * gridSize + ax)) { touch = true; break; }
+            }
+            if (touch) continue;
+            let s = (nx - x) * dx + (ny - y) * dy + hash2(nx, ny, sN + 404) * 0.15;
+            if (s > bestS) { bestS = s; bx = nx; by = ny; }
+        }
+        if (bx < 0) return null;
+        x = bx; y = by; path.push([x, y]); seen.add(y * gridSize + x);
+    }
+    return null;
+}
+function carveRivers(sN, seed) {
+    let rr = mulberry32((seed ^ 0x9E3779B9) >>> 0);
+    islandDatabase.forEach(island => {
+        let icx = centerGrid + island.cx, icy = centerGrid + island.cy, r = island.radius;
+        let want = Math.max(1, Math.round(r * RIVERS_PER_R));
+        // 候選：山格 m，其「前方」(m+(0,1) 或 m+(1,0)) 為草地；列優先掃描後以 rr 洗牌
+        let cands = [];
+        for (let ty = Math.max(1, icy - r); ty < Math.min(gridSize - 1, icy + r); ty++) {
+            for (let tx = Math.max(1, icx - r); tx < Math.min(gridSize - 1, icx + r); tx++) {
+                if (mapData[ty][tx].status !== -2) continue;
+                if (mapData[ty + 1][tx].status === 0 && !inStart(tx, ty + 1, 1)) cands.push([tx, ty, tx, ty + 1]);
+                if (mapData[ty][tx + 1].status === 0 && !inStart(tx + 1, ty, 1)) cands.push([tx, ty, tx + 1, ty]);
+            }
+        }
+        for (let i = cands.length - 1; i > 0; i--) {
+            let j = Math.floor(rr() * (i + 1)); let tmp = cands[i]; cands[i] = cands[j]; cands[j] = tmp;
+        }
+        let made = [];
+        // 偏好內陸源頭（長河）：先取距島心 < 0.7r 者，再取全部
+        let order = cands.filter(c => Math.hypot(c[2] - icx, c[3] - icy) < r * 0.7).concat(cands);
+        for (let k = 0; k < order.length; k++) {
+            if (made.length >= want) break;
+            let fx = order[k][2], fy = order[k][3];
+            if (made.some(m => Math.abs(fx - m[0]) + Math.abs(fy - m[1]) < RIVER_MIN_SPACING)) continue;
+            let path = walkRiver(fx, fy, icx, icy, sN);
+            if (!path) continue;
+            path.forEach((p, i) => { mapData[p[1]][p[0]].status = i === 0 ? -4 : -3; });
+            made.push([fx, fy]);
+        }
+    });
+}
+
+// 山的圖樣：每個山格先是低矮岩丘，只有在 5x5 內雜湊值最大者才成為山峰（依山密度決定大小）
+const MT_KEYS = ['mt_r1', 'mt_r2', 'mt_r3', 'mt_s1', 'mt_s2', 'mt_m1', 'mt_m2', 'mt_l1', 'mt_l2'];
+// 圖中落在格子中心 (sx, sy+16) 的像素
+const MT_ANCHOR = [[47,45],[43,38],[49,50],[41,54],[39,49],[51,83],[49,76],[57,116],[55,105]];
+let mtVar = new Int8Array(0); // 每格山圖樣索引；-1 = 只有岩石地面（或非山）
+let terrainSN = 0;
+function assignMountainSprites() {
+    let sN = mapSeed | 0; terrainSN = sN;
+    if (mtVar.length !== gridSize * gridSize) mtVar = new Int8Array(gridSize * gridSize);
+    mtVar.fill(-1);
+    for (let y = 0; y < gridSize; y++) {
+        let row = mapData[y];
+        for (let x = 0; x < gridSize; x++) {
+            if (row[x].status !== -2) continue;
+            let p = hash2(x, y, sN + 707), peak = true, peak1 = true, dens = 0;
+            for (let dy = -2; dy <= 2; dy++) {
+                let ny = y + dy; if (ny < 0 || ny >= gridSize) continue;
+                for (let dx = -2; dx <= 2; dx++) {
+                    let nx = x + dx;
+                    if (nx < 0 || nx >= gridSize || mapData[ny][nx].status !== -2) continue;
+                    dens++;
+                    if ((dx || dy) && hash2(nx, ny, sN + 707) >= p) { peak = false; if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) peak1 = false; }
+                }
+            }
+            let h = hash2(x, y, sN + 909), v = h < 0.5 ? 0 : 1, mtv;
+            if (peak && dens >= 20) mtv = 7 + v;        // 大雪峰
+            else if (peak && dens >= 12) mtv = 5 + v;   // 中峰
+            else if (peak || peak1) mtv = 3 + v;        // 小峰
+            else if (h < 0.6) mtv = Math.floor(h / 0.2); // 岩丘 r1/r2/r3
+            else mtv = -1;                              // 只有岩石地面
+            mtVar[y * gridSize + x] = mtv;
+        }
+    }
+}
+function mountainJitterX(x, y) { return Math.round((hash2(x, y, terrainSN + 808) - 0.5) * 10); }
+function mountainJitterY(x, y) { return Math.round((hash2(x, y, terrainSN + 809) - 0.5) * 4); }
+
+// ---- 地面合成規則（圖集 terrain_atlas：frame 配置見 work/seamless/make_atlas.py）----
+const T_OCEAN = 0, T_SHALLOW = 1, T_SAND = 2, T_GRASS = 3, T_ROCK = 4;
+function riverBase(x, y) {
+    if (y > 0 && mapData[y - 1][x].status >= -2) return T_GRASS;
+    if (x + 1 < gridSize && mapData[y][x + 1].status >= -2) return T_GRASS;
+    if (y + 1 < gridSize && mapData[y + 1][x].status >= -2) return T_GRASS;
+    if (x > 0 && mapData[y][x - 1].status >= -2) return T_GRASS;
+    return T_SAND;
+}
+function tclass(x, y) {
+    if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return T_OCEAN;
+    let st = mapData[y][x].status;
+    if (st === -7 || st === -5) return T_OCEAN;
+    if (st === -8) return T_SHALLOW;
+    if (st === -6) return T_SAND;
+    if (st === -2) return T_ROCK;
+    if (st === -3 || st === -4) return riverBase(x, y);
+    return T_GRASS; // 0、溫泉、裝飾
+}
+function isRiverish(x, y) {
+    if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
+    let st = mapData[y][x].status; return st === -3 || st === -4;
+}
+const T_EDGE = [[0, -1], [1, 0], [0, 1], [-1, 0]];     // NE, SE, SW, NW
+const T_CORNER = [[-1, -1], [1, -1], [1, 1], [-1, 1]]; // N, E, S, W
+function edgeVariant(x, y, e) {
+    let a, b, c;
+    if (e === 0) { a = x; b = y; c = 0; } else if (e === 2) { a = x; b = y + 1; c = 0; } else if (e === 1) { a = x + 1; b = y; c = 1; } else { a = x; b = y; c = 1; }
+    return ((hash2(a * 2 + b, b * 3 + c, 77) * 3) | 0) % 3;
+}
+// 一格的圖集 frame 清單（由下而上疊）；寫入 out，回傳數量
+const _tEc = [0, 0, 0, 0], _tCc = [0, 0, 0, 0];
+function tileDrawList(x, y, out) {
+    let n = 0, c = tclass(x, y);
+    out[n++] = c * 16 + (x & 3) + 4 * (y & 3);
+    let waterSelf = c <= T_SHALLOW;
+    for (let e = 0; e < 4; e++) {
+        let nx = x + T_EDGE[e][0], ny = y + T_EDGE[e][1];
+        _tEc[e] = (waterSelf && isRiverish(nx, ny)) ? T_SHALLOW : tclass(nx, ny);
+        nx = x + T_CORNER[e][0]; ny = y + T_CORNER[e][1];
+        _tCc[e] = (waterSelf && isRiverish(nx, ny)) ? T_SHALLOW : tclass(nx, ny);
+    }
+    for (let U = c + 1; U < 5; U++) {
+        let base = 80 + (U - 1) * 16, eon = 0;
+        for (let e = 0; e < 4; e++) if (_tEc[e] >= U) { eon |= 1 << e; out[n++] = base + e * 3 + edgeVariant(x, y, e); }
+        for (let k = 0; k < 4; k++) {
+            if (_tCc[k] >= U && !(eon & (1 << k)) && !(eon & (1 << ((k + 3) % 4)))) out[n++] = base + 12 + k;
+        }
+    }
+    let st = mapData[y][x].status;
+    if (st === -3 || st === -4) {
+        let mask = 0;
+        for (let e = 0; e < 4; e++) {
+            let nx = x + T_EDGE[e][0], ny = y + T_EDGE[e][1];
+            if (nx < 0 || ny < 0 || nx >= gridSize || ny >= gridSize) continue;
+            let ns = mapData[ny][nx].status;
+            if (ns === -3 || ns === -4 || ns === -7 || ns === -8) mask |= 1 << e;
+            if (st === -4 && ns === -2 && (e === 0 || e === 3)) mask |= 1 << e; // 瀑布：朝山的方向打開
+        }
+        out[n++] = 144 + mask;
+        if (st === -4) out[n++] = 160;
+    } else if (waterSelf) {
+        for (let e = 0; e < 4; e++) if (isRiverish(x + T_EDGE[e][0], y + T_EDGE[e][1])) out[n++] = 161 + e;
+    }
+    return n;
+}
+// 草地/岩石的低頻色調（乘算 tint）
+function grassTint(x, y) {
+    let sN = terrainSN;
+    let v = vnoise(x / 23.0, y / 23.0, sN + 505) * 0.75 + vnoise(x / 9.0, y / 9.0, sN + 606) * 0.25;
+    return (Math.round(255 - 20 * (1 - v)) << 16) | (Math.round(255 - 12 * (1 - v)) << 8) | Math.round(255 - 26 * v);
+}
 
 function getBuildTime(level) { let b = Math.floor(10 * Math.pow(1.8, level - 1)); return staff.foreman ? Math.floor(b*0.5) : b; } 
 // {0} {1}... 會被後面的參數取代；缺字時退回英文
@@ -115,7 +317,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.png`) < 0) img.src = `img/ui/icon_${name}.png?v=1.0.50`;
+    if (img && img.src.indexOf(`icon_${name}.png`) < 0) img.src = `img/ui/icon_${name}.png?v=1.0.51`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -297,6 +499,7 @@ const PX_SPRITES = [
     'fence_lv1','fence_lv2','fence_lv3','path','lantern','torii',
     'pool_lv1','pool_lv2','pool_lv3','pool_lv4','pool_lv5',
     'tile_grass1','tile_grass2','tile_sand','tile_shallow','tile_ocean','tile_river','tile_waterfall','tile_mountain',
+    'mt_r1','mt_r2','mt_r3','mt_s1','mt_s2','mt_m1','mt_m2','mt_l1','mt_l2','wf_cascade','wave_glint',
     'npc_patrol','npc_sweep'
 ];
 for (let i = 0; i < 10; i++) PX_SPRITES.push('yk_' + i);
@@ -360,7 +563,8 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.png?v=1.0.50'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.png?v=1.0.51'));
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas.png?v=1.0.51', { frameWidth: 64, frameHeight: 32 }); // 連續地面圖集
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -477,7 +681,7 @@ function create() {
 
     function generateNewMap() {
         if (mapSeed === null) mapSeed = (Math.random() * 4294967296) >>> 0;
-        let rng = mulberry32(mapSeed);
+        let sN = mapSeed | 0;
         // Fill everything with ocean
         for (let y = 0; y < gridSize; y++) {
             let row = [];
@@ -498,33 +702,42 @@ function create() {
                 for (let tx = Math.max(0, Math.floor(icx - scanR)); tx <= Math.min(gridSize-1, Math.ceil(icx + scanR)); tx++) {
                     let dist = Math.sqrt(Math.pow(tx - icx, 2) + Math.pow(ty - icy, 2));
                     // Organic edge: deterministic noise ±7 tiles using two-frequency sin/cos
-                    let noise = Math.sin(tx * 0.35 + ty * 0.15) * 4 + Math.sin(tx * 0.85 - ty * 0.6) * 3;
+                    let n1 = Math.sin(tx * 0.35 + ty * 0.15) * 4;
+                    let noise = n1 + Math.sin(tx * 0.85 - ty * 0.6) * 3;
                     let effectiveR = r + noise;
                     if (dist > effectiveR) continue;
-                    let rand = rng();
                     let tileStatus = 0;
-                    let isBeach = dist > effectiveR - 8;  // 外圍 8 格沙灘
-                    let isEdge  = dist > effectiveR - 2;  // 最外 2 格不長山/河
-                    if (isBeach) {
-                        tileStatus = -6;
-                    } else if (!isEdge) {
-                        if (rand < 0.025) tileStatus = -2; // 山
-                        else if (rand < 0.05) tileStatus = -3; // 河
+                    // 沙灘：內緣只取低頻項（平滑），至少 2 格沙
+                    let inner = Math.min(r + n1 - 7, effectiveR - 2);
+                    if (dist > inner) tileStatus = -6;
+                    else if (dist < effectiveR - MT_COAST && !(island.id === 0 && inStart(tx, ty, START_MARGIN))) {
+                        // 山脊雜訊 × 大尺度區域遮罩 → 連綿山脈
+                        let n = fbm(tx / MT_SCALE, ty / MT_SCALE, sN + 101);
+                        let ridge = 1 - Math.abs(2 * n - 1);
+                        if (ridge > MT_RIDGE && fbm(tx / 70.0, ty / 70.0, sN + 202) > MT_REGION) tileStatus = -2;
                     }
-                    let isStartCenter = island.id === 0 && Math.abs(tx - icx) <= 30 && Math.abs(ty - icy) <= 30;
+                    let isStartCenter = island.id === 0 && inStart(tx, ty);
                     if (isStartCenter) tileStatus = 0;
                     mapData[ty][tx] = { status: tileStatus, unlocked: isStartCenter, isAdj: false };
                 }
             }
         });
 
-        // Convert rivers adjacent to mountains into waterfalls
-        for (let y = 1; y < gridSize-1; y++) {
-            for (let x = 1; x < gridSize-1; x++) {
-                if (mapData[y][x].status === -3 && mapData[y-1][x].status === -2) mapData[y][x].status = -4;
+        // 移除孤立山（四鄰無山）
+        let lone = [];
+        islandDatabase.forEach(island => {
+            let icx = centerGrid + island.cx, icy = centerGrid + island.cy, r = island.radius;
+            for (let ty = Math.max(1, icy - r - 10); ty < Math.min(gridSize-1, icy + r + 10); ty++) {
+                for (let tx = Math.max(1, icx - r - 10); tx < Math.min(gridSize-1, icx + r + 10); tx++) {
+                    if (mapData[ty][tx].status === -2 && mapData[ty+1][tx].status !== -2 && mapData[ty-1][tx].status !== -2 && mapData[ty][tx+1].status !== -2 && mapData[ty][tx-1].status !== -2) lone.push(ty * gridSize + tx);
+                }
             }
-        }
+        });
+        lone.forEach(k => { mapData[(k / gridSize) | 0][k % gridSize].status = 0; });
+
+        carveRivers(sN, mapSeed);
         markOceanBorders();
+        assignMountainSprites();
 
         // Place expedition village tiles in open ocean at various distances/directions
         function placeVillage(targetX, targetY) {
@@ -639,28 +852,30 @@ function create() {
                 mapSeed = (typeof data.mapSeed === 'number') ? data.mapSeed : null; // old saves: new seed picked in generateNewMap, saved from now on
                 generateNewMap();
                 (data.unlockedTiles || []).forEach(([x, y]) => { if (y >= 0 && y < gridSize && x >= 0 && x < gridSize) mapData[y][x].unlocked = true; });
-                // Seedless (old) saves: purchased land must stay buildable; persist as overrides
-                if (typeof data.mapSeed !== 'number') {
-                    terrainOverrides = [];
-                    (data.unlockedTiles || []).forEach(([x, y]) => {
-                        if (y < 0 || y >= gridSize || x < 0 || x >= gridSize) return;
-                        let st = mapData[y][x].status;
-                        if (st === -2 || st === -3 || st === -4) { mapData[y][x].status = 0; terrainOverrides.push([x, y]); }
-                    });
-                } else {
-                    terrainOverrides = Array.isArray(data.terrainOverrides) ? data.terrainOverrides : [];
-                    terrainOverrides.forEach(([x, y]) => { if (y >= 0 && y < gridSize && x >= 0 && x < gridSize) { let st = mapData[y][x].status; if (st === -2 || st === -3 || st === -4) mapData[y][x].status = 0; } });
+                // 地形覆寫：保留舊存檔已購買/已建造的土地可建造（無種子或舊版地形的存檔，新地形可能蓋到山/河）
+                terrainOverrides = Array.isArray(data.terrainOverrides) ? data.terrainOverrides : [];
+                let ovSeen = new Set(terrainOverrides.map(([x, y]) => y * gridSize + x));
+                let overrideTile = (x, y) => {
+                    if (y < 0 || y >= gridSize || x < 0 || x >= gridSize) return;
+                    let st = mapData[y][x].status;
+                    if (st !== -2 && st !== -3 && st !== -4) return;
+                    mapData[y][x].status = 0;
+                    if (!ovSeen.has(y * gridSize + x)) { ovSeen.add(y * gridSize + x); terrainOverrides.push([x, y]); }
+                };
+                terrainOverrides.forEach(([x, y]) => overrideTile(x, y));
+                if (data.terrainVersion !== 2) {
+                    (data.unlockedTiles || []).forEach(([x, y]) => overrideTile(x, y));
+                    (data.pools || []).forEach(p => overrideTile(p.x, p.y));
+                    (data.decors || []).forEach(d => overrideTile(d.x, d.y));
                 }
                 // Restore pool tile status, and never let terrain sit under a pool/decor
                 (data.pools || []).forEach(p => {
                     if (p.y < 0 || p.y >= gridSize || p.x < 0 || p.x >= gridSize) return;
+                    overrideTile(p.x, p.y);
                     mapData[p.y][p.x].status = p.lvl; mapData[p.y][p.x].unlocked = true;
                 });
-                (data.decors || []).forEach(d => {
-                    if (d.y < 0 || d.y >= gridSize || d.x < 0 || d.x >= gridSize) return;
-                    let st = mapData[d.y][d.x].status;
-                    if (st === -2 || st === -3 || st === -4) mapData[d.y][d.x].status = 0;
-                });
+                (data.decors || []).forEach(d => overrideTile(d.x, d.y));
+                assignMountainSprites(); // 覆寫後重新分配山圖樣，避免山圖畫在被覆寫的格子上
                 updateAdjacency();
 
                 if (data.activeExpedition) {
@@ -793,9 +1008,16 @@ function create() {
     // 80000×60000 covers the entire map bounds regardless of pan/zoom.
     let W0 = this.scale.width, H0 = this.scale.height;
     let worldCx = offsetX, worldCy = offsetY + centerGrid * 2 * halfHeight;
-    let oceanBg = this.add.rectangle(worldCx, worldCy, 80000, 60000, 0x0652dd, 1).setDepth(-10).setOrigin(0.5, 0.5);
+    terrainSeamless = hasPx(this, 'px_terrain') && hasPx(this, 'px_wf_cascade') && MT_KEYS.every(k => hasPx(this, 'px_' + k));
+    let oceanBg = this.add.rectangle(worldCx, worldCy, 80000, 60000, terrainSeamless ? 0x175e71 : 0x0652dd, 1).setDepth(-10).setOrigin(0.5, 0.5);
 
-    for(let i=0; i<3000; i++) tilePool.push(this.add.sprite(0,0,texOr(this,'px_tile_grass1','grass1')).setVisible(false).setOrigin(0.5, 0));
+    if (terrainSeamless) {
+        for(let i=0; i<2000; i++) mtPool.push(this.add.image(0,0,'px_mt_r1').setVisible(false));
+        for(let i=0; i<100; i++) cascadePool.push(this.add.image(0,0,'px_wf_cascade').setVisible(false).setOrigin(0.5, 1));
+        if (hasPx(this, 'px_wave_glint')) for(let i=0; i<40; i++) glintPool.push(this.add.image(0,0,'px_wave_glint').setVisible(false).setDepth(-4.9));
+    } else {
+        for(let i=0; i<3000; i++) tilePool.push(this.add.sprite(0,0,texOr(this,'px_tile_grass1','grass1')).setVisible(false).setOrigin(0.5, 0));
+    }
     for(let i=0; i<3000; i++) fogPool.push(this.add.sprite(0,0,'fog').setVisible(false).setOrigin(0.5, 0.5));
     for(let i=0; i<150; i++) signPool.push(this.add.text(0,0,'💰', {fontSize:'16px'}).setVisible(false).setOrigin(0.5));
     for(let i=0; i<50; i++) villagePool.push(this.add.text(0,0,'🏯', {fontSize:'32px'}).setVisible(false).setOrigin(0.5));
@@ -1122,7 +1344,7 @@ function create() {
         if (!silent) hShow('hud-save', true);
         let saveData = {
             tutorialStep: tutorialStep, lastSaveTime: (maxSeenTime = Math.max(maxSeenTime, Date.now())), maxSeenTime: maxSeenTime,
-            score: score, premiumCoin: premiumCoin, playerLevel: playerLevel, playerExp: playerExp, questStats: questStats, currentQuest: currentQuest, ownedYokais: ownedYokais, unlockedIslands: unlockedIslands, mapSeed: mapSeed, terrainOverrides: terrainOverrides,
+            score: score, premiumCoin: premiumCoin, playerLevel: playerLevel, playerExp: playerExp, questStats: questStats, currentQuest: currentQuest, ownedYokais: ownedYokais, unlockedIslands: unlockedIslands, mapSeed: mapSeed, terrainVersion: 2, terrainOverrides: terrainOverrides,
             lastLoginDate, loginStreak, lastFreeDrawDate, gachaPity,
             dex: yokaiDatabase.map(y => ({ unlocked: y.unlocked, affection: y.affection })),
             unlockedTiles: (() => { let coords = []; for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) if (mapData[y][x].unlocked) coords.push([x, y]); return coords; })(),
@@ -1829,7 +2051,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.png?v=1.0.50" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.png?v=1.0.51" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
@@ -1945,7 +2167,86 @@ function create() {
     });
 }
 
-function update() {
+// ---- 連續地面圖層：分塊 Blitter 快取 ----
+const _tDl = new Array(40);
+function buildTerrainChunk(cx, cy) {
+    let bl = selfRef.add.blitter(0, 0, 'px_terrain').setDepth(-5);
+    let x0 = cx * TCHUNK, y0 = cy * TCHUNK, x1 = Math.min(gridSize, x0 + TCHUNK), y1 = Math.min(gridSize, y0 + TCHUNK);
+    for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+            let n = tileDrawList(x, y, _tDl);
+            if (n === 1 && _tDl[0] < 16) continue; // 純深海：背景色塊已涵蓋
+            let sx = offsetX + (x - y) * halfWidth, sy = offsetY + (x + y) * halfHeight, tint = -1;
+            for (let i = 0; i < n; i++) {
+                let f = _tDl[i];
+                let bob = bl.create(sx - 32, sy, f);
+                if ((f >= 48 && f < 80) || (f >= 112 && f < 144)) { // 草地/岩石：低頻色調
+                    if (tint < 0) tint = grassTint(x, y);
+                    if (bob.setTint) bob.setTint(tint);
+                }
+            }
+        }
+    }
+    return bl;
+}
+// 讓包含 (x,y) 及其 8 鄰格的地面分塊失效，下一幀重建
+function invalidateTerrainAt(x, y) {
+    for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            let nx = x + dx, ny = y + dy;
+            if (nx < 0 || ny < 0 || nx >= gridSize || ny >= gridSize) continue;
+            let key = ((ny / TCHUNK) | 0) * 1000 + ((nx / TCHUNK) | 0), ch = terrainChunks.get(key);
+            if (ch) { ch.bl.destroy(); terrainChunks.delete(key); let vi = terrainVisible.indexOf(ch); if (vi >= 0) terrainVisible.splice(vi, 1); }
+        }
+    }
+    terrainViewKey = '';
+}
+function updateTerrainChunks(minGx, maxGx, minGy, maxGy) {
+    let key = minGx + ',' + maxGx + ',' + minGy + ',' + maxGy;
+    if (key === terrainViewKey) return;
+    terrainViewKey = key;
+    terrainVisible.forEach(ch => { ch.bl.setVisible(false); });
+    terrainVisible.length = 0;
+    let c0x = (minGx / TCHUNK) | 0, c1x = (maxGx / TCHUNK) | 0, c0y = (minGy / TCHUNK) | 0, c1y = (maxGy / TCHUNK) | 0;
+    for (let cy = c0y; cy <= c1y; cy++) {
+        for (let cx = c0x; cx <= c1x; cx++) {
+            let k = cy * 1000 + cx, ch = terrainChunks.get(k);
+            if (!ch) ch = { bl: buildTerrainChunk(cx, cy) };
+            else terrainChunks.delete(k);
+            terrainChunks.set(k, ch); // 重新插入 → Map 順序即 LRU
+            ch.bl.setVisible(true); terrainVisible.push(ch);
+        }
+    }
+    let limit = Math.max(TCHUNK_MAX, terrainVisible.length);
+    if (terrainChunks.size > limit) {
+        for (let [k, ch] of terrainChunks) {
+            if (terrainChunks.size <= limit) break;
+            if (terrainVisible.indexOf(ch) >= 0) continue;
+            ch.bl.destroy(); terrainChunks.delete(k);
+        }
+    }
+    // 海面反光：在可見的深/淺海格以雜湊挑選，均勻抽樣
+    glintList.length = 0;
+    if (glintPool.length > 0) {
+        let cand = [];
+        for (let y = minGy; y <= maxGy; y++) for (let x = minGx; x <= maxGx; x++) {
+            let st = mapData[y][x].status;
+            if ((st === -7 || st === -8) && hash2(x, y, terrainSN + 1001) < 0.02) cand.push(x, y);
+        }
+        let n = cand.length / 2, stride = Math.max(1, Math.ceil(n / glintPool.length));
+        for (let i = 0; i < n && glintList.length < glintPool.length; i += stride) {
+            let x = cand[i * 2], y = cand[i * 2 + 1], g = glintPool[glintList.length];
+            g.setPosition(offsetX + (x - y) * halfWidth + (hash2(x, y, terrainSN + 1002) - 0.5) * 24, offsetY + (x + y) * halfHeight + 16 + (hash2(x, y, terrainSN + 1003) - 0.5) * 8).setVisible(true);
+            glintList.push({ img: g, phase: hash2(x, y, terrainSN + 1004) * 6.2832 });
+        }
+        for (let i = glintList.length; i < glintPool.length; i++) glintPool[i].setVisible(false);
+    }
+}
+function updateWaterGlints(time) {
+    for (let i = 0; i < glintList.length; i++) glintList[i].img.setAlpha(0.25 + 0.75 * Math.max(0, Math.sin(time * 0.002 + glintList[i].phase)));
+}
+
+function update(time) {
     if (!isGameLoaded) return; 
     layoutPanels(); // 面板/固定 UI 跟著鏡頭 zoom 與視窗大小調整
 
@@ -1977,6 +2278,8 @@ function update() {
     }
 
     while(activeTiles.length > 0) { let t = activeTiles.pop(); t.setVisible(false); tilePool.push(t); }
+    while(activeMt.length > 0) { let m = activeMt.pop(); m.setVisible(false); mtPool.push(m); }
+    while(activeCascades.length > 0) { let c = activeCascades.pop(); c.setVisible(false); cascadePool.push(c); }
     while(activeFogs.length > 0) { let f = activeFogs.pop(); f.setVisible(false); fogPool.push(f); }
     while(activeSigns.length > 0) { let s = activeSigns.pop(); s.setVisible(false); signPool.push(s); }
     while(activeVillages.length > 0) { let v = activeVillages.pop(); v.setVisible(false); villagePool.push(v); }
@@ -1997,6 +2300,33 @@ function update() {
     let minGy = Math.max(0, Math.min(tl.gy, tr.gy, bl.gy, br.gy) - 2);
     let maxGy = Math.min(gridSize - 1, Math.max(tl.gy, tr.gy, bl.gy, br.gy) + 2);
 
+    if (terrainSeamless) {
+        updateTerrainChunks(minGx, maxGx, minGy, maxGy);
+        updateWaterGlints(time);
+        // 山的圖高，格子剛好在畫面下緣外也要畫：下緣多掃 5 格
+        let mtMaxGx = Math.min(gridSize - 1, maxGx + 5), mtMaxGy = Math.min(gridSize - 1, maxGy + 5);
+        for (let y = minGy; y <= mtMaxGy; y++) {
+            for (let x = minGx; x <= mtMaxGx; x++) {
+                let st = mapData[y][x].status;
+                if (st === -2) {
+                    let v = mtVar[y * gridSize + x];
+                    if (v >= 0 && mtPool.length > 0) {
+                        let m = mtPool.pop(); activeMt.push(m);
+                        m.setTexture('px_' + MT_KEYS[v]).setOrigin(MT_ANCHOR[v][0] / m.width, MT_ANCHOR[v][1] / m.height)
+                         .setPosition(offsetX + (x - y) * halfWidth + mountainJitterX(x, y), offsetY + (x + y) * halfHeight + 16 + mountainJitterY(x, y)).setDepth(x + y).setVisible(true);
+                    }
+                } else if (st === -4 && cascadePool.length > 0) {
+                    let sx = offsetX + (x - y) * halfWidth, sy = offsetY + (x + y) * halfHeight;
+                    let ne = y > 0 && mapData[y - 1][x].status === -2, nw = x > 0 && mapData[y][x - 1].status === -2;
+                    if (ne || nw) {
+                        let c = cascadePool.pop(); activeCascades.push(c);
+                        c.setPosition(sx + (ne ? 16 : -16), sy + 14).setDepth(x + y + 0.02).setVisible(true);
+                    }
+                }
+            }
+        }
+    }
+
     for (let y = minGy; y <= maxGy; y++) {
         for (let x = minGx; x <= maxGx; x++) {
             let tile = mapData[y][x];
@@ -2005,7 +2335,7 @@ function update() {
             if (tile.status === -7) continue;
             let sx = offsetX + (x - y) * halfWidth; let sy = offsetY + (x + y) * halfHeight;
 
-            if(tilePool.length > 0) {
+            if(!terrainSeamless && tilePool.length > 0) {
                 let spr = tilePool.pop();
                 spr.setPosition(sx, sy).setDepth(x+y).setVisible(true);
                 activeTiles.push(spr);
