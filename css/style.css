@@ -17,7 +17,7 @@ html, body {
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #1b687c;
+    background-color: #1c687c;
     font-family: var(--ui-font);
     touch-action: none;
 }
