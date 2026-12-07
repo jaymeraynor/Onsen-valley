@@ -2907,7 +2907,7 @@ function update(time) {
     let viewChanged = qx !== _vq.x || qy !== _vq.y || qw !== _vq.w || qh !== _vq.h || terrainEpoch !== _vq.e;
     if (viewChanged) { _vq.x = qx; _vq.y = qy; _vq.w = qw; _vq.h = qh; _vq.e = terrainEpoch; }
     if (!viewChanged) {
-        if (terrainSeamless) updateWaterGlints(time);
+        if (terrainSeamless) { updateWaterGlints(time); if (!tileViewDirty) updateRiverFlow(time); }
         if (!tileViewDirty) return;
     }
 
