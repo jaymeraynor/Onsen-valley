@@ -577,7 +577,13 @@ function createDecorObj(scene, itemId, emoji, sx, sy, gx, gy, lvl) {
 // 圍欄升級：Image 換貼圖，Text 換文字
 function setWallLevel(obj, lvl) {
     let key = 'px_fence_lv' + lvl;
-    if (obj.setText) { obj.setText(lvl === 2 ? '🛡️' : lvl === 3 ? '🏰' : '🪵'); return obj; }
+    if (obj.setText) {
+        if (obj.scene && obj.scene.textures.exists(key)) {
+            let img = obj.scene.add.image(obj.x, obj.y + 31, key).setOrigin(0.5, 0.97).setScale(ART_S).setDepth(obj.depth);
+            obj.destroy();
+            return img;
+        }
+        obj.setText(lvl === 2 ? '🛡️' : lvl === 3 ? '🏰' : '🪵'); return obj; }
     if (obj.scene && obj.scene.textures.exists(key)) { obj.setTexture(key); return obj; }
     if (!obj.scene) return obj;
     // 升級貼圖缺失：以 emoji Text 取代舊圖（位置/深度沿用；createDecorObj 的 Text 位於 sy-15，Image 位於 sy+16）
@@ -1071,8 +1077,9 @@ function create() {
     terrainSeamless = hasPx(this, 'px_terrain') && hasPx(this, 'px_wf_cascade') && MT_KEYS.every(k => hasPx(this, 'px_' + k));
     // Canvas 渲染器下 Container 內的 Blitter 繪製不可靠（且 Blitter 本身忽略縮放），改走逐格貼圖退路（可正確縮放）
     if (this.game.renderer.type === Phaser.CANVAS) terrainSeamless = false;
-    this.cameras.main.setBackgroundColor(terrainSeamless ? 0x1b687c : 0x0652dd); // 超出海面矩形時也不露出別色
-    let oceanBg = this.add.rectangle(worldCx, worldCy, 80000, 60000, terrainSeamless ? 0x1b687c : 0x0652dd, 1).setDepth(-10).setOrigin(0.5, 0.5);
+    const paintedOcean = hasPx(this, 'px_terrain') && MT_KEYS.every(k => hasPx(this, 'px_' + k)); // 以貼圖是否可用決定海色（與是否走分塊無關）
+    this.cameras.main.setBackgroundColor(paintedOcean ? 0x1b687c : 0x0652dd); // 超出海面矩形時也不露出別色
+    let oceanBg = this.add.rectangle(worldCx, worldCy, 80000, 60000, paintedOcean ? 0x1b687c : 0x0652dd, 1).setDepth(-10).setOrigin(0.5, 0.5);
 
     if (terrainSeamless) {
         for(let i=0; i<2000; i++) mtPool.push(this.add.image(0,0,'px_mt_r1').setScale(ART_S).setVisible(false));
@@ -1896,7 +1903,7 @@ function create() {
         
         let yokaiTex = texOr(selfRef, 'px_' + dbEntry.key, dbEntry.key);
         let yokai = selfRef.add.sprite(startSx, startSy - 5, yokaiTex).setOrigin(0.5, 1).setDepth(startTile.x+startTile.y+0.1); 
-        if (yokaiTex !== dbEntry.key) yokai.setScale(ART_S); else yokai.setScale(0.8); // px 貼圖為 2x；程序貼圖維持舊縮放
+        if (yokaiTex !== dbEntry.key) yokai.setScale(ART_S); else yokai.setScale(1); // px 貼圖為 2x；程序貼圖維持 scale 1
 
         if (dbEntry.id === 3) yokai.setAlpha(0.7);
 
@@ -2513,7 +2520,7 @@ function update(time) {
 
             if (!tile.unlocked) {
                 let fog = terrainSeamless ? null : takePooled(fogPool, activeFogs, mk.fog, POOL_CAP.fog);
-                if (fog) { fog.setPosition(sx, sy).setDepth(x+y+0.5).setVisible(true); activeFogs.push(fog); }
+                if (fog) { fog.setPosition(sx, sy + halfHeight).setDepth(x+y+0.5).setVisible(true); activeFogs.push(fog); }
                 if (tile.isAdj) {
                     let sign = takePooled(signPool, activeSigns, mk.sign, POOL_CAP.sign);
                     if (sign) { sign.setPosition(sx, sy-10).setDepth(x+y+0.6).setVisible(true); activeSigns.push(sign); }
