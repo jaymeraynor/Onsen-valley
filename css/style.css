@@ -471,3 +471,6 @@ canvas {
     60%  { opacity: 0.35; }
     100% { transform: translateY(-18vh) scale(3.5); opacity: 0; }
 }
+
+/* 面板（Phaser canvas）開啟時隱藏 HUD，避免 HTML 按鈕蓋住面板上的點擊 */
+#html-ui.panel-open { visibility: hidden; }

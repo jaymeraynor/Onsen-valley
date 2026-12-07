@@ -83,7 +83,7 @@ function updateHTMLLang() {
     hText('hud-save',      t('saving'));
     let cancel = hEl('hud-cancel'); if (cancel) hText('hud-cancel', t('btnCancel'));
     if (!activeExpedition) hText('hbtn-exped', t('btnExped'));
-    else hText('hbtn-exped', activeExpedition.state === 'done' ? t('expedClaim') : `🎒 ${Math.max(1, Math.ceil(activeExpedition.timeLeft))}s`);
+    else hText('hbtn-exped', activeExpedition.state === 'done' ? t('expedClaim') : `🎒 ${t('secShort', Math.max(1, Math.ceil(activeExpedition.timeLeft)))}`);
     // 彈窗的靜態文字（打開時也會再設一次）
     [['login-modal-title', 'loginTitle'], ['login-streak-lbl', 'loginStreak'], ['login-days-lbl', 'loginDays'], ['login-today-lbl', 'loginToday'], ['login-claim-btn', 'loginClaim'],
      ['offline-modal-title', 'offlineTitle'], ['offline-away-lbl', 'offlineAway'], ['offline-earned-lbl', 'offlineEarned'], ['offline-ok-btn', 'offlineOk'],
@@ -110,12 +110,18 @@ const LEAD_EMOJI = /^(?:\p{Extended_Pictographic}|\p{Emoji_Presentation}|[\uFE0F
 function hText(id, txt) {
     let e = hEl(id); if (!e) return;
     let full = String(txt), l = e.querySelector('.hlabel') || e;
-    l.textContent = e.querySelector('img.hicon') ? full.replace(LEAD_EMOJI, '') : full;
+    l.textContent = e.querySelector('img.hicon') && !e.classList.contains('noicon') ? full.replace(LEAD_EMOJI, '') : full;
     if (e.tagName === 'BUTTON') e.title = full; // 只剩圖示時（橫向手機）仍可看到提示
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
     if (img && img.src.indexOf(`icon_${name}.png`) < 0) img.src = `img/ui/icon_${name}.png?v=1.0.50`;
+}
+// 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
+function setTimeIcon(manual) {
+    let e = hEl('hud-time'), img = e && e.querySelector('img.hicon'); if (!img) return;
+    let off = manual || !!img.getAttribute('data-failed');
+    e.classList.toggle('noicon', off); img.style.display = off ? 'none' : '';
 }
 function hShow(id, v)   { let e = hEl(id); if (e) e.style.display = v ? '' : 'none'; }
 // 載入畫面的靜態文字：currentLang 在檔案開頭就決定了，所以一開始就能翻譯
@@ -153,6 +159,7 @@ function showFloatingText(x, y, text, color, fontSize = '18px', isFixed = false)
 }
 
 // --- [Phaser 面板共用元件] ---
+let panelPointers = new Map(); // pointer.id → downTime：從面板上按下的手勢，直到放開前都不交給世界處理
 let uiClickGuard = 0; // 按下面板按鈕後的短暫時間內，不讓同一次點擊穿透到世界
 function anyPanelOpen() { return !!(dexPanel || rosterPanel || settingsPanel || expedPanel || shopPanel); }
 function closeAllPanels() {
@@ -186,6 +193,7 @@ function layoutPanels() {
         if (!c || !c.active) return;
         if (c.needsRender || c.lastW !== W || c.lastH !== H) refreshPanel(c); else placePanel(c);
     });
+    let hu = hEl('html-ui'); if (hu) hu.classList.toggle('panel-open', anyPanelOpen()); // 面板開著時隱藏 HUD（也不吃點擊）
     if (guideFinger && guideFinger.active) {
         let ax = W / 2, ay = H / 2;
         if (tutorialStep === 1) {
@@ -222,7 +230,8 @@ function pBtn(c, x, y, w, h, label, o) {
     face.on('pointerover', () => { if (b.enabled) face.setFillStyle(lit); });
     face.on('pointerout', () => { face.setFillStyle(b.enabled ? base : dark); press(false); });
     face.on('pointerup', () => press(false));
-    face.on('pointerdown', () => {
+    face.on('pointerdown', (pointer) => {
+        if (pointer) panelPointers.set(pointer.id, pointer.downTime);
         if (!b.enabled) return;
         uiClickGuard = performance.now() + 250;
         press(true);
@@ -671,8 +680,8 @@ function create() {
                     let pBar = selfRef.add.rectangle(sx, sy+35, 40, 6, 0xffffff).setDepth(1000).setVisible(p.state === 'building');
                     let barW = p.state === 'building' ? 40 * (1 - (p.timeLeft / p.total)) : 0;
                     let pFill = selfRef.add.rectangle(sx-20, sy+35, barW, 6, 0x55efc4).setOrigin(0, 0.5).setDepth(1001).setVisible(p.state === 'building');
-                    let lvlTxt = selfRef.add.text(sx, sy + 35, 'Lv.'+p.lvl, { fontSize: '14px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(p.x+p.y + 0.2).setVisible(p.state === 'active');
-                    let tTxt = selfRef.add.text(sx, sy + 45, p.timeLeft>0 ? Math.ceil(p.timeLeft)+'s' : '', { fontSize: '13px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(p.x+p.y + 0.2).setVisible(p.state === 'building');
+                    let lvlTxt = selfRef.add.text(sx, sy + 35, t('poolLv', p.lvl), { fontSize: '14px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(p.x+p.y + 0.2).setVisible(p.state === 'active');
+                    let tTxt = selfRef.add.text(sx, sy + 45, p.timeLeft>0 ? t('secShort', Math.ceil(p.timeLeft)) : '', { fontSize: '13px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(p.x+p.y + 0.2).setVisible(p.state === 'building');
                     
                     let pObj = { gridX: p.x, gridY: p.y, screenX: sx, screenY: sy, depthLevel: p.x+p.y, occupants: 0, reserved: 0, nextLevel: p.nextLevel || (p.lvl + 1), maxOccupants: p.max, level: p.lvl, state: p.state, buildEndTime: Date.now() + (p.timeLeft*1000), totalBuildTime: p.total, timeLeft: p.timeLeft, graphics: poolGraphics, barBg: pBar, barFill: pFill, lvlText: lvlTxt, timeText: tTxt };
                     if (p.state === 'ready') {
@@ -747,7 +756,7 @@ function create() {
         if (htmlUi) htmlUi.style.display = 'block';
         if (activeExpedition) {
             hShow('hbtn-exped', true);
-            hText('hbtn-exped', activeExpedition.state === 'done' ? t('expedClaim') : `🎒 ${Math.ceil(activeExpedition.timeLeft)}s`);
+            hText('hbtn-exped', activeExpedition.state === 'done' ? t('expedClaim') : `🎒 ${t('secShort', Math.ceil(activeExpedition.timeLeft))}`);
         }
         if (userSettings.music) {
             if (soundWaterfall && !soundWaterfall.isPlaying) soundWaterfall.play();
@@ -1070,15 +1079,15 @@ function create() {
         let overlayAlpha = 0;
         if (timeMode === 'auto') {
             const now = new Date(); const hour = now.getHours(); const min = now.getMinutes().toString().padStart(2, '0');
-            hText('hud-time', `🕐 ${hour}:${min}`);
+            setTimeIcon(false); hText('hud-time', `🕐 ${hour}:${min}`);
             hText('hbtn-time', t('timeAuto')); setTimeBtn('hbtn-gray');
             if (hour >= 18 || hour < 6) { overlayAlpha = 0.7; isNightTime = true; }
             else if (hour === 17 || hour === 6) { overlayAlpha = 0.3; isNightTime = true; }
         } else if (timeMode === 'day') {
-            hText('hud-time', '☀️ --:--');
+            setTimeIcon(true); hText('hud-time', '☀️ --:--');
             hText('hbtn-time', t('timeDay')); setTimeBtn('hbtn-orange');
         } else if (timeMode === 'night') {
-            hText('hud-time', '🌙 --:--');
+            setTimeIcon(true); hText('hud-time', '🌙 --:--');
             hText('hbtn-time', t('timeNight')); setTimeBtn('hbtn-night');
             overlayAlpha = 0.7; isNightTime = true;
         }
@@ -1287,6 +1296,9 @@ function create() {
 
     this.input.on('pointerdown', (p) => {
         if(!isGameLoaded) return;
+        if (panelPointers.has(p.id) && panelPointers.get(p.id) === p.downTime) return; // 從面板按鈕開始的手勢
+        panelPointers.delete(p.id);
+        if (anyPanelOpen()) { panelPointers.set(p.id, p.downTime); return; } // 從面板（暗幕）開始的手勢
         if (performance.now() < uiClickGuard) return; // 剛按過面板按鈕：這次點擊不算世界點擊
         pointerDownPos.x = p.x; pointerDownPos.y = p.y; lastDragGrid = { x: -1, y: -1 };
         lastPanX = p.x; lastPanY = p.y; // seed pan tracker
@@ -1299,6 +1311,7 @@ function create() {
         let gx = Math.floor((isoY + isoX) / 2), gy = Math.floor((isoY - isoX) / 2);
         if (gx >= 0 && gx < gridSize && gy >= 0 && gy < gridSize) { cursor.setVisible(true); cursor.setPosition(offsetX + (gx-gy)*halfWidth, offsetY + (gx+gy)*halfHeight - 16); } else { cursor.setVisible(false); }
 
+        if (panelPointers.has(p.id)) { if (p.isDown) { lastPanX = -1; lastPanY = -1; return; } panelPointers.delete(p.id); } // 面板手勢：不拖曳地圖
         if (selfRef.input.pointer1.isDown && selfRef.input.pointer2.isDown) {
             let dist = Phaser.Math.Distance.Between(selfRef.input.pointer1.x, selfRef.input.pointer1.y, selfRef.input.pointer2.x, selfRef.input.pointer2.y);
             if (pinchStartDist === -1) { pinchStartDist = dist; initialZoom = selfRef.cameras.main.zoom; } 
@@ -1328,6 +1341,7 @@ function create() {
     this.input.on('pointerup', function (p) {
         if(!isGameLoaded) return;
         pinchStartDist = -1; lastDragGrid = { x: -1, y: -1 }; lastPanX = -1; lastPanY = -1;
+        if (panelPointers.delete(p.id)) return; // 面板手勢結束：不算世界點擊
         if (performance.now() < uiClickGuard) return;
         // Scale drag-rejection threshold with zoom: at zoom=3 a 5-world-pixel tremor = 15 screen px → wrongly rejected.
         // Use world-space distance so tolerance stays ~12 world pixels regardless of zoom level.
@@ -1341,8 +1355,15 @@ function create() {
 
         let exactPool = null;
         for (let pool of pools) {
-            let hitY = pool.state === 'ready' ? pool.screenY - 15 : pool.screenY + 16; 
-            if (Phaser.Math.Distance.Between(p.worldX, p.worldY, pool.screenX, hitY) < 35) { exactPool = pool; break; }
+            let hit, img = pool.graphics && pool.graphics.pxImg;
+            if (img && img.visible) { // 像素圖池：用縮放後、錨在磚底角的菱形範圍判定
+                let s = img.scaleX, cy = img.y - halfHeight * s;
+                hit = Math.abs(p.worldX - img.x) / (halfWidth * s) + Math.abs(p.worldY - cy) / (halfHeight * s) <= 1;
+            } else {
+                let hitY = pool.state === 'ready' ? pool.screenY - 15 : pool.screenY + 16;
+                hit = Phaser.Math.Distance.Between(p.worldX, p.worldY, pool.screenX, hitY) < 35;
+            }
+            if (hit && (!exactPool || pool.graphics.depth >= exactPool.graphics.depth)) exactPool = pool; // 重疊時取繪製順序在上的
         }
         if (exactPool) { clickGx = exactPool.gridX; clickGy = exactPool.gridY; }
 
@@ -1405,7 +1426,7 @@ function create() {
                     targetPool.readyIcon.destroy(); 
                     targetPool.readyIcon = null; 
                 }
-                drawPool(targetPool.graphics, sx, sy, targetPool.level, 'active'); targetPool.lvlText.setText('Lv.' + targetPool.level).setVisible(true); 
+                drawPool(targetPool.graphics, sx, sy, targetPool.level, 'active'); targetPool.lvlText.setText(t('poolLv', targetPool.level)).setVisible(true); 
                 if (userSettings.vfx) {
                     if (!targetPool.emitter) { targetPool.emitter = selfRef.add.particles(sx, sy+6, 'steamTexture', { speed:{min:5,max:20}, angle:{min:250,max:290}, scale:{start:0.5,end:1.5}, alpha:{start:0.6,end:0}, lifespan:2500, frequency:400, blendMode:'ADD' }).setDepth(targetPool.depthLevel+0.05); } else { targetPool.emitter.start(); targetPool.emitter.visible = true; }
                 }
@@ -1431,7 +1452,7 @@ function create() {
                     let poolGraphics = selfRef.add.graphics().setDepth(clickGx+clickGy+0.1); drawPool(poolGraphics, sx, sy, 1, 'building');
                     let pBar = selfRef.add.rectangle(sx, sy+35, 40, 6, 0xffffff).setDepth(1000);
                     let pFill = selfRef.add.rectangle(sx-20, sy+35, 0, 6, 0x55efc4).setOrigin(0, 0.5).setDepth(1001);
-                    let lvlTxt = selfRef.add.text(sx, sy + 35, 'Lv.1', { fontSize: '14px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(clickGx+clickGy + 0.2).setVisible(false);
+                    let lvlTxt = selfRef.add.text(sx, sy + 35, t('poolLv', 1), { fontSize: '14px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(clickGx+clickGy + 0.2).setVisible(false);
                     let tTxt = selfRef.add.text(sx, sy + 45, '', { fontSize: '13px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(clickGx+clickGy + 0.2);
                     pools.push({ gridX: clickGx, gridY: clickGy, screenX: sx, screenY: sy, depthLevel: clickGx+clickGy, occupants: 0, reserved: 0, maxOccupants: getCapacity(1), level: 1, state: 'building', buildEndTime: endTime, totalBuildTime: buildDuration, graphics: poolGraphics, barBg: pBar, barFill: pFill, lvlText: lvlTxt, timeText: tTxt });
                     showFloatingText(p.worldX, p.worldY, t('toastBuilding'), '#f39c12');
@@ -1670,10 +1691,10 @@ function create() {
             selfRef.cameras.main.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => {
                 showFloatingText(selfRef.scale.width/2, selfRef.scale.height/2, `🤝\n+${assistExp} EXP`, '#55efc4', '24px', true); selfRef.cameras.main.fadeIn(300,0,0,0);
             });
-            friendCooldown = 45; btnFriend.setText(`${friendCooldown}s`);
+            friendCooldown = 45; btnFriend.setText(t('secShort', friendCooldown));
         }
     });
-    this.time.addEvent({ delay: 1000, loop: true, callback: () => { if(friendCooldown>0){ friendCooldown--; if(friendCooldown<=0) btnFriend.setText('🤝'); else btnFriend.setText(`${friendCooldown}s`); } }});
+    this.time.addEvent({ delay: 1000, loop: true, callback: () => { if(friendCooldown>0){ friendCooldown--; if(friendCooldown<=0) btnFriend.setText('🤝'); else btnFriend.setText(t('secShort', friendCooldown)); } }});
 
     // ── 離線收益 ───────────────────────────────────────────────────
     // 估算公式（elapsedSec 已限制在 8 小時內）：
@@ -1731,7 +1752,7 @@ function create() {
         let { sec, earned } = pendingOffline; pendingOffline = null;
         let set = (id, v) => { let el = document.getElementById(id); if (el) el.textContent = v; };
         set('offline-modal-title', t('offlineTitle')); set('offline-away-lbl', t('offlineAway')); set('offline-earned-lbl', t('offlineEarned')); set('offline-ok-btn', t('offlineOk'));
-        set('offline-away', `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`);
+        set('offline-away', t('durHM', Math.floor(sec / 3600), Math.floor((sec % 3600) / 60)));
         set('offline-earned', earned);
         document.getElementById('offline-modal').style.display = 'flex';
     }
@@ -1917,7 +1938,7 @@ function update() {
                     p.readyIcon = selfRef.add.text(p.screenX, p.screenY - 30, '👆', { fontSize: '32px' }).setOrigin(0.5).setDepth(1001);
                     selfRef.tweens.add({ targets: p.readyIcon, y: p.screenY - 45, yoyo: true, repeat: -1, duration: 500, ease: 'Sine.easeInOut' });
                 }
-            } else { p.timeLeft = timeLeft; p.barFill.width = 40 * (1 - (timeLeft / p.totalBuildTime)); if(p.timeText) p.timeText.setText(Math.ceil(timeLeft) + 's').setVisible(true); }
+            } else { p.timeLeft = timeLeft; p.barFill.width = 40 * (1 - (timeLeft / p.totalBuildTime)); if(p.timeText) p.timeText.setText(t('secShort', Math.ceil(timeLeft))).setVisible(true); }
         }
     }
     
@@ -1929,7 +1950,7 @@ function update() {
         if (activeExpedition.timeLeft <= 0 && clockOk) {
             activeExpedition.state = 'done'; activeExpedition.marker.setText('🎁'); 
             hText('hbtn-exped', t('expedClaim'));
-        } else { hText('hbtn-exped', `🎒 ${Math.max(1, Math.ceil(activeExpedition.timeLeft))}s`); }
+        } else { hText('hbtn-exped', `🎒 ${t('secShort', Math.max(1, Math.ceil(activeExpedition.timeLeft)))}`); }
     }
 
     while(activeTiles.length > 0) { let t = activeTiles.pop(); t.setVisible(false); tilePool.push(t); }
