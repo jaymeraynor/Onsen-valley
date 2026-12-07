@@ -725,7 +725,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.60`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.61`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -1102,9 +1102,9 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.60'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.61'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.60', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.61', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -2404,9 +2404,17 @@ function create() {
                 targetPool.reserved--; targetPool.occupants++;
                 
                 let affectionBubble = null;
-                if(Math.random() < 0.20) { 
+                // v1.0.61：機率減半（0.20→0.10）；教學第 3 步（serve）若場上沒有可見的請求泡泡就必出一個
+                let reqChance = 0.10;
+                if (tutorialStep === 2 && !liveBubbles.some(b => b.active && b.visible)) reqChance = 1.0;
+                if(Math.random() < reqChance) { 
                     let isMilk = Math.random() > 0.5;
-                    affectionBubble = selfRef.add.text(targetPool.screenX, targetPool.screenY - 50, isMilk ? '🍼' : '🍡', {fontSize:'24px', backgroundColor:'#fff', padding:{x:5,y:5}}).setOrigin(0.5).setInteractive().setDepth(2000);
+                    // v1.0.61：無白底，改柔和深色陰影 + 輕微上下晃；點擊範圍用明確放大的 hit Rectangle（44x44）
+                    affectionBubble = selfRef.add.text(targetPool.screenX, targetPool.screenY - 50, isMilk ? '🍼' : '🍡', {fontSize:'24px', padding:{x:5,y:5}}).setOrigin(0.5).setDepth(2000);
+                    affectionBubble.setShadow(0, 2, 'rgba(0,0,0,0.55)', 4, false, true);
+                    affectionBubble.setInteractive(new Phaser.Geom.Rectangle(affectionBubble.width / 2 - 22, affectionBubble.height / 2 - 22, 44, 44), Phaser.Geom.Rectangle.Contains);
+                    { let bub = affectionBubble, bobTw = selfRef.tweens.add({ targets: bub, y: bub.y - 3, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+                      bub.once('destroy', () => { if (bobTw) bobTw.remove(); }); }
                     liveBubbles = liveBubbles.filter(b => b.active); liveBubbles.push(affectionBubble);
                     affectionBubble.on('pointerdown', () => {
                         affectionBubble.setVisible(false);
@@ -2433,7 +2441,7 @@ function create() {
                 let baseY = waterY + 2 + fallbackOff;
                 yokai.setDepth(bd).setAngle(0);
                 let waterImg = selfRef.add.image(bx, waterY, 'bathWater').setDepth(bd + 0.01).setAlpha(0.9);
-                let ringImg = selfRef.add.image(bx, waterY + 1, 'bathRing').setDepth(bd - 0.02).setAlpha(0);
+                let ringImg = selfRef.add.image(bx, waterY + 1, 'bathRing').setDepth(bd - 0.02).setAlpha(0).setVisible(!!userSettings.vfx);
                 let ph = Math.random(), bathTw = [];
                 let cleanBath = () => {
                     bathTw.forEach(tw => { if (tw) tw.remove(); }); bathTw = [];
@@ -2450,7 +2458,7 @@ function create() {
                         yokai.setAngle(-2 + ph * 4);
                         bathTw.push(selfRef.tweens.add({ targets: yokai, angle: ph < 0.5 ? 2 : -2, duration: 1800 + ph * 600, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' }));
                         ringImg.setScale(0.7);
-                        bathTw.push(selfRef.tweens.add({ targets: ringImg, scaleX: 1.15, scaleY: 1.15, alpha: { from: 0.55, to: 0 }, duration: 2200, repeat: -1, delay: ph * 1500, ease: 'Sine.easeOut' }));
+                        if (userSettings.vfx) bathTw.push(selfRef.tweens.add({ targets: ringImg, scaleX: 1.15, scaleY: 1.15, alpha: { from: 0.55, to: 0 }, duration: 2200, repeat: -1, delay: ph * 1500, ease: 'Sine.easeOut' }));
                     }
                 });
                 selfRef.tweens.add({
@@ -2500,9 +2508,10 @@ function create() {
 
     // 泡湯氛圍：蒸氣團 / ♨♥♪ 飄字 / 嘆息泡泡（物件池重用，數量有上限）
     for (let i = 0; i < 16; i++) bathWisps.push(this.add.image(0, 0, 'bathWisp').setVisible(false).setActive(false));
-    for (let i = 0; i < 6; i++) bathTexts.push(this.add.text(0, 0, '', { fontFamily: UI_FONT, fontSize: '16px', fontStyle: 'bold', fill: '#fff', stroke: '#6b3a2a', strokeThickness: 3, padding: { x: 4, y: 2 } }).setOrigin(0.5).setVisible(false).setActive(false));
+    for (let i = 0; i < 6; i++) bathTexts.push(this.add.text(0, 0, '', { fontFamily: UI_FONT, fontSize: '16px', fontStyle: 'bold', fill: '#fff', stroke: '#6b3a2a', strokeThickness: 3, padding: { x: 4, y: 2 } }).setShadow(0, 2, 'rgba(0,0,0,0.4)', 3, false, true).setOrigin(0.5).setVisible(false).setActive(false));
     this.time.addEvent({ delay: 650, loop: true, callback: () => {
         if (!isGameLoaded) return;
+        if (!userSettings.vfx) return; // v1.0.61：特效關閉時不產生泡湯蒸氣/飄字
         for (let i = 0; i < pools.length; i++) {
             let pl = pools[i]; if (!pl.bathers) continue;
             if (Math.random() < 0.7) {
@@ -2512,13 +2521,12 @@ function create() {
                     this.tweens.add({ targets: w, y: w.y - 38 - Math.random() * 18, x: w.x + (Math.random() - 0.5) * 20, scale: w.scale * 1.7, alpha: 0, duration: 2200 + Math.random() * 800, ease: 'Sine.easeOut', onComplete: () => w.setActive(false).setVisible(false) });
                 }
             }
-            let r = Math.random(), tx = r < 0.12 ? ['♨', '♥', '「～♪」'][(Math.random() * 3) | 0] : r < 0.17 ? t(Math.random() < 0.5 ? 'bathSigh1' : 'bathSigh2') : null;
+            let r = Math.random(), tx = r < 0.08 ? ['♨', '♥', '「～♪」'][(Math.random() * 3) | 0] : r < 0.11 ? t(Math.random() < 0.5 ? 'bathSigh1' : 'bathSigh2') : null;
             if (tx) {
                 let o = bathTexts.find(q => !q.active);
                 if (o) {
-                    let sigh = r >= 0.12;
-                    o.setText(tx).setColor(tx === '♥' ? '#ff8fb0' : '#ffffff').setBackgroundColor(sigh ? 'rgba(255,255,255,0.85)' : '').setStroke(sigh ? '#c8922a' : '#6b3a2a', sigh ? 0 : 3);
-                    if (sigh) o.setColor('#5a3820');
+                    let sigh = r >= 0.08;
+                    o.setText(tx).setBackgroundColor('').setColor(tx === '♥' ? '#ff8fb0' : (sigh ? '#fff6e0' : '#ffffff')).setStroke(sigh ? '#4a2a18' : '#6b3a2a', 3).setShadow(0, 2, 'rgba(0,0,0,0.4)', 3, false, true);
                     o.setActive(true).setVisible(true).setAlpha(1).setPosition(pl.screenX + (Math.random() - 0.5) * 24, pl.screenY - 28).setDepth(2000);
                     this.tweens.add({ targets: o, y: o.y - 34, alpha: 0, duration: 1800, delay: 300, ease: 'Sine.easeOut', onComplete: () => o.setActive(false).setVisible(false) });
                 }
@@ -2658,7 +2666,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.60" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.61" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
