@@ -11,6 +11,8 @@ let selfRef, spawnTimerEvent, nightOverlay;
 let isBuildMode = true; // global so HTML UI can read it
 let activeShopItem = null, timeMode = 'auto', activeExpedition = null;
 let ownedYokais = [];
+let liveBubbles = []; // 頭上的🍡/🍼（教學手指用）
+let bathWisps = [], bathTexts = [];
 let unlockedIslands = [0];
 
 // ── 每日登入 & 召喚系統 ─────────────────────────────────────────────
@@ -226,7 +228,7 @@ function assignMountainSprites() {
             mtVar[y * gridSize + x] = mtv;
         }
     }
-    // v1.0.59：瀑布崖壁精靈蓋住來源山格（拿掉其山精靈以免山峰穿出），來源格周圍空的山格補中峰，讓崖壁後方山脈連續
+    // v1.0.60：瀑布崖壁精靈蓋住來源山格（拿掉其山精靈以免山峰穿出），來源格周圍空的山格補中峰，讓崖壁後方山脈連續
     for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) {
         if (mapData[y][x].status !== -4) continue;
         let ne = y > 0 && mapData[y - 1][x].status === -2, nw = x > 0 && mapData[y][x - 1].status === -2;
@@ -723,7 +725,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.59`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.60`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -849,16 +851,25 @@ function guideCurrent() {
     if (!selfRef || !isGameLoaded || tutorialStep >= 5) return null;
     let btnPos = id => { let b = hEl(id), r = b && b.getBoundingClientRect(); return (r && r.width > 0) ? [r.left + r.width / 2, r.top + r.height / 2, r] : null; };
     // 有溫泉蓋好了等著啟用 → 優先指向它
-    let rp = pools.find(p => p.state === 'ready');
-    if (rp && (tutorialStep === 0 || tutorialStep === 3)) { let [x, y] = guideWorldToScreen(rp.screenX, rp.screenY + 16); return { x, y, icon: '👆', hintKey: 'guideActivate' }; }
+    let rp = pools.find(p => p.state === 'ready'), bp = pools.find(p => p.state === 'building');
+    if (rp && (tutorialStep === 0 || tutorialStep === 3) && isBuildMode && !activeShopItem) { let [x, y] = guideWorldToScreen(rp.screenX, rp.screenY + 16); return { x, y, icon: '👆', hintKey: 'guideActivate' }; }
+    if (bp && !rp && (tutorialStep === 0 || tutorialStep === 3)) { let [x, y] = guideWorldToScreen(bp.screenX, bp.screenY + 16); return { x, y, icon: '👆', hintKey: 'guideBuilding' }; }
     let g;
     switch (tutorialStep) {
         case 0: case 3:
             if (!isBuildMode || activeShopItem) { let b = btnPos('hbtn-build'); if (b) return { x: b[0], y: b[1], icon: '👆', hintKey: 'guideBuildBtn' }; }
             g = tutorialTargetTile(); if (!g) return null;
             { let [x, y] = tileCenterScreen(g[0], g[1]); return { x, y, icon: '👇', hintKey: tutorialStep === 0 ? 'guideBuild1' : 'guideBuild2' }; }
-        case 1: { let b = btnPos('hbtn-shop'); if (b) return { x: b[0] - b[2].width / 2 - 24, y: b[1], icon: '👉', hintKey: 'guideShop', side: 'left' }; return null; }
-        case 2: return { x: null, y: null, icon: '', hintKey: 'guideServe' };
+        case 1: {
+            if (activeShopItem && activeShopItem.id === 'path') { g = tutorialTargetTile(); if (g) { let [x, y] = tileCenterScreen(g[0], g[1]); return { x, y, icon: '👇', hintKey: 'guidePlacePath' }; } }
+            let b = btnPos('hbtn-shop'); if (b) return { x: b[0] - b[2].width / 2 - 24, y: b[1], icon: '👉', hintKey: 'guideShop', side: 'left' }; return null; }
+        case 2: {
+            let bb = liveBubbles.find(o => o.active && o.visible);
+            if (bb) { let [x, y] = guideWorldToScreen(bb.x, bb.y - 16); return { x, y, icon: '👇', hintKey: 'guideServe' }; }
+            let ap = pools.find(p => p.state === 'active' && p.bathers) || pools.find(p => p.state === 'active');
+            if (ap) { let [x, y] = guideWorldToScreen(ap.screenX, ap.screenY - 4); return { x, y, icon: '👇', hintKey: 'guideServePool' }; }
+            return { x: null, y: null, icon: '', hintKey: 'guideServePool' };
+        }
         case 4: g = tutorialExpandTile(); if (!g) return null;
             { let [x, y] = tileCenterScreen(g[0], g[1]); return { x, y, icon: '👇', hintKey: 'guideExpand' }; }
     }
@@ -1014,7 +1025,7 @@ const PX_SPRITES = [
     'mt_r1','mt_r2','mt_r3','mt_s1','mt_s2','mt_m1','mt_m2','mt_l1','mt_l2','wf_cascade','wf_cliff','wave_glint',
     'npc_patrol','npc_sweep'
 ];
-for (let i = 0; i < 10; i++) PX_SPRITES.push('yk_' + i);
+for (let i = 0; i < 10; i++) PX_SPRITES.push('yk_' + i, 'yk_' + i + '_bath');
 // 所有世界貼圖以 2x 解析度繪製，顯示時乘 1/ART_RES；版面（64x32 格、深度、位置）不變
 const ART_RES = 2;
 const ART_S = 1 / ART_RES;
@@ -1091,9 +1102,9 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.59'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.60'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.59', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.60', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -1130,6 +1141,10 @@ function preload() {
     g.generateTexture('mountain', 64, 90); g.clear();
     
     g.fillStyle(0xffffff, 0.4); g.fillCircle(8, 8, 8); g.generateTexture('steamTexture', 16, 16); g.clear();
+    // 泡湯演出：一次生成、全部重用（水線橢圓 / 漣漪環 / 柔和蒸氣團）
+    g.fillStyle(0x5ec4dc, 0.5); g.fillEllipse(30, 8, 60, 16); g.fillStyle(0xbdf1fb, 0.45); g.fillEllipse(30, 6, 46, 7); g.generateTexture('bathWater', 60, 16); g.clear();
+    g.lineStyle(2, 0xe6fbff, 0.9); g.strokeEllipse(36, 12, 68, 20); g.generateTexture('bathRing', 72, 24); g.clear();
+    for (let r = 20; r > 2; r -= 3) { g.fillStyle(0xffffff, 0.05); g.fillCircle(20, 20, r); } g.generateTexture('bathWisp', 40, 40); g.clear();
     g.fillStyle(0xffffff, 0.35); g.fillEllipse(8, 2, 16, 4); g.fillStyle(0xffffff, 0.6); g.fillEllipse(8, 2, 9, 2); g.generateTexture('flow_streak', 16, 4); g.clear(); // 河面水流條紋
 
     g.fillStyle(0xffffff, 0.8); g.fillCircle(4, 4, 4); g.generateTexture('snowParticle', 8, 8); g.clear();
@@ -2392,7 +2407,7 @@ function create() {
                 if(Math.random() < 0.20) { 
                     let isMilk = Math.random() > 0.5;
                     affectionBubble = selfRef.add.text(targetPool.screenX, targetPool.screenY - 50, isMilk ? '🍼' : '🍡', {fontSize:'24px', backgroundColor:'#fff', padding:{x:5,y:5}}).setOrigin(0.5).setInteractive().setDepth(2000);
-                    
+                    liveBubbles = liveBubbles.filter(b => b.active); liveBubbles.push(affectionBubble);
                     affectionBubble.on('pointerdown', () => {
                         affectionBubble.setVisible(false);
                         
@@ -2409,13 +2424,39 @@ function create() {
                     selfRef.time.delayedCall(5000, () => { if(affectionBubble && affectionBubble.active) { affectionBubble.destroy(); affectionBubble = null; } });
                 }
 
+                // v1.0.60：泡湯享受姿態（取代縮放）：沉入水面的 _bath 精靈 + 水線 + 漣漪 + 慢速上下晃/左右搖
+                let bx = targetPool.screenX + (Math.random() - 0.5) * 14, waterY = targetPool.screenY + 10;
+                let bathKey = 'px_' + dbEntry.key + '_bath', hasBath = hasPx(selfRef, bathKey);
+                let bd = targetPool.depthLevel + 0.15, fallbackOff = 0;
+                if (hasBath) { yokai.setTexture(bathKey).setScale(ART_S); }
+                else if (yokaiTex !== dbEntry.key) { let fh = yokai.frame.height; yokai.setCrop(0, 0, yokai.frame.width, Math.floor(fh * 0.6)); fallbackOff = fh * 0.4 * ART_S; }
+                let baseY = waterY + 2 + fallbackOff;
+                yokai.setDepth(bd).setAngle(0);
+                let waterImg = selfRef.add.image(bx, waterY, 'bathWater').setDepth(bd + 0.01).setAlpha(0.9);
+                let ringImg = selfRef.add.image(bx, waterY + 1, 'bathRing').setDepth(bd - 0.02).setAlpha(0);
+                let ph = Math.random(), bathTw = [];
+                let cleanBath = () => {
+                    bathTw.forEach(tw => { if (tw) tw.remove(); }); bathTw = [];
+                    waterImg.destroy(); ringImg.destroy();
+                    if (yokai.active) { yokai.setAngle(0).setCrop(); yokai.setTexture(yokaiTex).setScale(yokaiTex !== dbEntry.key ? ART_S : 1); }
+                    targetPool.bathers = Math.max(0, (targetPool.bathers || 0) - 1);
+                };
+                targetPool.bathers = (targetPool.bathers || 0) + 1;
                 selfRef.tweens.add({
-                    targets: yokai, 
-                    x: targetPool.screenX + (Math.random()-0.5)*15, 
-                    y: targetPool.screenY - 5 + (Math.random()-0.5)*10, 
-                    scaleY: 0.85, 
-                    duration: 800, yoyo: true, repeat: 4, ease: 'Sine.easeInOut',
+                    targets: yokai, x: bx, y: baseY, duration: 500, ease: 'Sine.easeOut',
+                    onComplete: () => {
+                        if (!yokai.active || !waterImg.active) return;
+                        bathTw.push(selfRef.tweens.add({ targets: yokai, y: baseY - 2.5, duration: 1250, yoyo: true, repeat: -1, ease: 'Sine.easeInOut', delay: ph * 1250 }));
+                        yokai.setAngle(-2 + ph * 4);
+                        bathTw.push(selfRef.tweens.add({ targets: yokai, angle: ph < 0.5 ? 2 : -2, duration: 1800 + ph * 600, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' }));
+                        ringImg.setScale(0.7);
+                        bathTw.push(selfRef.tweens.add({ targets: ringImg, scaleX: 1.15, scaleY: 1.15, alpha: { from: 0.55, to: 0 }, duration: 2200, repeat: -1, delay: ph * 1500, ease: 'Sine.easeOut' }));
+                    }
+                });
+                selfRef.tweens.add({
+                    targets: waterImg, alpha: 0.9, duration: 8000, // 計時用：泡湯 8 秒後離場
                     onComplete: function() {
+                        cleanBath();
                         if (affectionBubble && affectionBubble.active) { affectionBubble.destroy(); affectionBubble = null; }
                         targetPool.occupants--; 
                         if (targetPool.state === 'waiting_upgrade' && targetPool.occupants === 0 && targetPool.reserved === 0) { startUpgrade(targetPool, targetPool.nextLevel); }
@@ -2456,6 +2497,34 @@ function create() {
             }
         });
     }, loop: true });
+
+    // 泡湯氛圍：蒸氣團 / ♨♥♪ 飄字 / 嘆息泡泡（物件池重用，數量有上限）
+    for (let i = 0; i < 16; i++) bathWisps.push(this.add.image(0, 0, 'bathWisp').setVisible(false).setActive(false));
+    for (let i = 0; i < 6; i++) bathTexts.push(this.add.text(0, 0, '', { fontFamily: UI_FONT, fontSize: '16px', fontStyle: 'bold', fill: '#fff', stroke: '#6b3a2a', strokeThickness: 3, padding: { x: 4, y: 2 } }).setOrigin(0.5).setVisible(false).setActive(false));
+    this.time.addEvent({ delay: 650, loop: true, callback: () => {
+        if (!isGameLoaded) return;
+        for (let i = 0; i < pools.length; i++) {
+            let pl = pools[i]; if (!pl.bathers) continue;
+            if (Math.random() < 0.7) {
+                let w = bathWisps.find(o => !o.active);
+                if (w) {
+                    w.setActive(true).setVisible(true).setPosition(pl.screenX + (Math.random() - 0.5) * 36, pl.screenY + 2).setScale(0.5 + Math.random() * 0.4).setAlpha(0.7).setDepth(pl.depthLevel + 0.4);
+                    this.tweens.add({ targets: w, y: w.y - 38 - Math.random() * 18, x: w.x + (Math.random() - 0.5) * 20, scale: w.scale * 1.7, alpha: 0, duration: 2200 + Math.random() * 800, ease: 'Sine.easeOut', onComplete: () => w.setActive(false).setVisible(false) });
+                }
+            }
+            let r = Math.random(), tx = r < 0.12 ? ['♨', '♥', '「～♪」'][(Math.random() * 3) | 0] : r < 0.17 ? t(Math.random() < 0.5 ? 'bathSigh1' : 'bathSigh2') : null;
+            if (tx) {
+                let o = bathTexts.find(q => !q.active);
+                if (o) {
+                    let sigh = r >= 0.12;
+                    o.setText(tx).setColor(tx === '♥' ? '#ff8fb0' : '#ffffff').setBackgroundColor(sigh ? 'rgba(255,255,255,0.85)' : '').setStroke(sigh ? '#c8922a' : '#6b3a2a', sigh ? 0 : 3);
+                    if (sigh) o.setColor('#5a3820');
+                    o.setActive(true).setVisible(true).setAlpha(1).setPosition(pl.screenX + (Math.random() - 0.5) * 24, pl.screenY - 28).setDepth(2000);
+                    this.tweens.add({ targets: o, y: o.y - 34, alpha: 0, duration: 1800, delay: 300, ease: 'Sine.easeOut', onComplete: () => o.setActive(false).setVisible(false) });
+                }
+            }
+        }
+    }});
 
     // These Phaser buttons are kept invisible — their handlers are called via window.GameAPI
     let btnShopUI = this.add.text(-9999, -9999, t('btnShop'), { fontSize:'18px' }).setInteractive().setDepth(1000).setScrollFactor(0).setVisible(false);
@@ -2589,7 +2658,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.59" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.60" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
@@ -3032,7 +3101,7 @@ function update(time) {
                     if ((ne || nw) && tileInView(vr, sx, sy + 14, 140, 90)) { // 崖壁高約 110、寬約 106：剔除邊界放寬
                         let c = takePooled(cascadePool, activeCascades, mk.cascade, POOL_CAP.cascade); if (!c) continue;
                         activeCascades.push(c);
-                        // v1.0.59：整片瀑布崖壁精靈（wf_cliff：森林山體 + 垂直岩壁 + 瀑布 + 潭）取代舊的小瀑布/裁切山壁/泡沫。
+                        // v1.0.60：整片瀑布崖壁精靈（wf_cliff：森林山體 + 垂直岩壁 + 瀑布 + 潭）取代舊的小瀑布/裁切山壁/泡沫。
                         // 潭中心錨在落水點（河軸線上、距格中心 FALL_FOOT 格），緊接河頭；來源山格的山精靈已在 assignMountainSprites 移除，兩側空山格補山。
                         // 深度 x+y+D_FALL：高於來源/兩側山精靈（x+y-1），低於同對角線上的建築/妖怪。
                         let fx = sx + (ne ? 1 : -1) * FALL_FOOT * halfWidth, fy = sy + halfHeight - FALL_FOOT * halfHeight;
