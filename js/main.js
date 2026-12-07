@@ -569,7 +569,7 @@ function createDecorObj(scene, itemId, emoji, sx, sy, gx, gy, lvl) {
         pathG.fillStyle(0x7f8c8d, 1); pathG.beginPath(); pathG.moveTo(sx, sy); pathG.lineTo(sx+halfWidth-4, sy+14); pathG.lineTo(sx, sy+28); pathG.lineTo(sx-halfWidth+4, sy+14); pathG.closePath(); pathG.fillPath();
         return pathG;
     }
-    if (hasPx(scene, key)) return scene.add.image(sx, sy+16, key).setOrigin(itemId === 'torii' ? 0.2407 : 0.5, itemId === 'torii' ? 0.98 : 0.97).setScale(ART_S).setDepth(gx+gy+0.1);
+    if (hasPx(scene, key)) return scene.add.image(sx, sy+16, key).setOrigin(itemId === 'torii' ? 0.5 : 0.5, itemId === 'torii' ? 0.8575 : 0.97).setScale(ART_S).setDepth(gx+gy+0.1);
     let fb = emoji;
     if (itemId === 'fence') { if (lvl === 2) fb = '🛡️'; else if (lvl === 3) fb = '🏰'; }
     return scene.add.text(sx, sy-15, fb, { fontSize: '28px' }).setOrigin(0.5).setDepth(gx+gy+0.1);
