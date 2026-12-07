@@ -95,10 +95,13 @@ function showFloatingText(x, y, text, color, fontSize = '18px', isFixed = false)
 const PX_SPRITES = [
     'fence_lv1','fence_lv2','fence_lv3','path','lantern','torii',
     'pool_lv1','pool_lv2','pool_lv3','pool_lv4','pool_lv5',
-    'tile_grass1','tile_grass2','tile_sand','tile_shallow','tile_ocean','tile_river','tile_waterfall','tile_mountain'
+    'tile_grass1','tile_grass2','tile_sand','tile_shallow','tile_ocean','tile_river','tile_waterfall','tile_mountain',
+    'npc_patrol','npc_sweep'
 ];
 for (let i = 0; i < 10; i++) PX_SPRITES.push('yk_' + i);
 const PX_CORNER_Y = { px_pool_lv1:16, px_pool_lv2:16, px_pool_lv3:20, px_pool_lv4:23, px_pool_lv5:25, px_tile_mountain:68 };
+// 溫泉池顯示縮放（以磚底角為錨點，Lv4/Lv5 圖更大）
+const PX_POOL_SCALE = { 1:1, 2:1, 3:1, 4:1.15, 5:1.3 };
 function texOr(scene, pxKey, fallbackKey) { return scene.textures.exists(pxKey) ? pxKey : fallbackKey; }
 function hasPx(scene, pxKey) { return scene.textures.exists(pxKey); }
 // 把 Image 縮放到可放入 maxW x maxH（不放大）
@@ -156,7 +159,7 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.png?v=1.0.49'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.png?v=1.0.50'));
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -1269,12 +1272,14 @@ function create() {
 
     function drawPool(graphics, sx, sy, level, state) {
         graphics.clear();
-        let pxKey = 'px_pool_lv' + Math.min(5, Math.max(1, level || 1));
+        let pxLv = Math.min(5, Math.max(1, level || 1));
+        let pxKey = 'px_pool_lv' + pxLv;
         let usePx = hasPx(selfRef, pxKey);
         if (graphics.pxImg) graphics.pxImg.setVisible(false);
         if (usePx && state !== 'building' && state !== 'ready') {
             if (!graphics.pxImg) graphics.pxImg = selfRef.add.image(sx, sy + 16, pxKey).setDepth(graphics.depth);
-            graphics.pxImg.setTexture(pxKey).setOrigin(0.5, PX_CORNER_Y[pxKey] / graphics.pxImg.height).setPosition(sx, sy + 16).setDepth(graphics.depth).setVisible(true);
+            // 換貼圖時一併重設 origin 與縮放：origin 在磚底角，縮放後仍錨在同一點
+            graphics.pxImg.setTexture(pxKey).setOrigin(0.5, PX_CORNER_Y[pxKey] / graphics.pxImg.height).setScale(PX_POOL_SCALE[pxLv]).setPosition(sx, sy + 16).setDepth(graphics.depth).setVisible(true);
             return;
         }
         if (state === 'building' || state === 'ready') {
@@ -1354,8 +1359,13 @@ function create() {
     initialNpcs.forEach((n, idx) => {
         let gx = centerGrid + idx, gy = centerGrid - 1;
         let sx = offsetX + (gx - gy) * halfWidth, sy = offsetY + (gx + gy) * halfHeight;
-        let obj = selfRef.add.text(sx, sy - 20, n.e, { fontSize: '24px' }).setOrigin(0.5).setDepth(gx+gy+0.1);
-        townNpcs.push({ obj: obj, gx: gx, gy: gy, type: n.t });
+        // 有貼圖：腳踩在磚中心 (sx, sy+16)，origin (0.5,1)；沒有就退回 emoji
+        let npcKey = 'px_npc_' + n.t, hasImg = hasPx(selfRef, npcKey);
+        let footY = hasImg ? 16 : -20;
+        let obj = hasImg
+            ? selfRef.add.image(sx, sy + footY, npcKey).setOrigin(0.5, 1).setDepth(gx+gy+0.1)
+            : selfRef.add.text(sx, sy + footY, n.e, { fontSize: '24px' }).setOrigin(0.5).setDepth(gx+gy+0.1);
+        townNpcs.push({ obj: obj, gx: gx, gy: gy, type: n.t, footY: footY });
     });
 
     this.time.addEvent({ delay: 3000, loop: true, callback: () => {
@@ -1373,7 +1383,7 @@ function create() {
                         if (!hasPool && !hasWall) {
                             n.gx = nx; n.gy = ny;
                             let nsx = offsetX + (nx - ny) * halfWidth; let nsy = offsetY + (nx + ny) * halfHeight;
-                            selfRef.tweens.add({ targets: n.obj, x: nsx, y: nsy - 20, duration: 1000, onUpdate: () => n.obj.setDepth(n.gx+n.gy+0.1) });
+                            selfRef.tweens.add({ targets: n.obj, x: nsx, y: nsy + n.footY, duration: 1000, onUpdate: () => n.obj.setDepth(n.gx+n.gy+0.1) });
                             if (userSettings.vfx && Math.random() < 0.3) { showFloatingText(nsx, nsy-40, n.type==='sweep'?'✨':'👀', '#fff', '14px', false); }
                             break;
                         }
@@ -1623,7 +1633,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.png?v=1.0.49" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.png?v=1.0.50" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
