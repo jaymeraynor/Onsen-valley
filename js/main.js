@@ -6,7 +6,6 @@ let score = 2500, premiumCoin = 250, playerLevel = 1, playerExp = 0;
 let questStats = { yokaiServed: 0, buildCount: 0, expandCount: 0, decorCount: 0 };
 let currentQuest = null;
 let tutorialStep = 0; 
-let guideFinger = null; 
 let staff = { promoter: false, foreman: false };
 let selfRef, spawnTimerEvent, nightOverlay;
 let isBuildMode = true; // global so HTML UI can read it
@@ -227,7 +226,7 @@ function assignMountainSprites() {
             mtVar[y * gridSize + x] = mtv;
         }
     }
-    // v1.0.58：瀑布崖壁精靈蓋住來源山格（拿掉其山精靈以免山峰穿出），來源格周圍空的山格補中峰，讓崖壁後方山脈連續
+    // v1.0.59：瀑布崖壁精靈蓋住來源山格（拿掉其山精靈以免山峰穿出），來源格周圍空的山格補中峰，讓崖壁後方山脈連續
     for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) {
         if (mapData[y][x].status !== -4) continue;
         let ne = y > 0 && mapData[y - 1][x].status === -2, nw = x > 0 && mapData[y][x - 1].status === -2;
@@ -724,7 +723,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.58`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.59`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -803,23 +802,90 @@ function layoutPanels() {
         if (c.needsRender || c.lastW !== W || c.lastH !== H) refreshPanel(c); else placePanel(c);
     });
     let hu = hEl('html-ui'); if (hu) hu.classList.toggle('panel-open', anyPanelOpen()); // 面板開著時隱藏 HUD（也不吃點擊）
-    if (guideFinger && guideFinger.active) {
-        let ax = W / 2, ay = H / 2;
-        if (tutorialStep === 1) {
-            let b = hEl('hbtn-shop'), r = b && b.getBoundingClientRect();
-            if (r && r.width > 0) { ax = r.left - 30; ay = r.top + r.height / 2; }
-            else { ax = W - 90; ay = 100; }
-        }
-        else {
-            let g = tutorialTargetTile();
-            if (g) {
-                let cam = selfRef.cameras.main, z = cam.zoom, cx = cam.width / 2, cy = cam.height / 2;
-                let wx = offsetX + (g[0] - g[1]) * halfWidth, wy = offsetY + (g[0] + g[1]) * halfHeight - 24;
-                ax = cx + (wx - (cam.scrollX + cx)) * z; ay = cy + (wy - (cam.scrollY + cy)) * z;
-            }
-        }
-        placeFixed(guideFinger, ax, ay);
+    updateGuide();
+}
+// ---- 新手引導控制器：全遊戲只有一隻 DOM 手指 + 一個對話泡泡 ----
+// 任何面板/彈窗開啟時整個隱藏；教學結束後永久隱藏。
+function isAnyOverlayOpen() {
+    if (anyPanelOpen()) return true;
+    let ls = hEl('loading-screen'); if (ls && ls.style.display !== 'none' && getComputedStyle(ls).display !== 'none' && getComputedStyle(ls).visibility !== 'hidden' && getComputedStyle(ls).opacity !== '0') return true;
+    let ms = document.querySelectorAll('.modal-overlay');
+    for (let i = 0; i < ms.length; i++) if (ms[i].style.display !== 'none' && getComputedStyle(ms[i]).display !== 'none') return true;
+    return false;
+}
+let guideEls = null, guideLastKey = '';
+function guideEnsure() {
+    if (guideEls) return guideEls;
+    let hand = document.createElement('div'); hand.id = 'guide-hand'; hand.className = 'guide-hidden';
+    let ic = document.createElement('span'); ic.className = 'guide-hand-ic'; hand.appendChild(ic);
+    let bub = document.createElement('div'); bub.id = 'guide-bubble'; bub.className = 'guide-hidden';
+    document.body.appendChild(hand); document.body.appendChild(bub);
+    return (guideEls = { hand, ic, bub });
+}
+function guideHideAll() {
+    if (!guideEls) return;
+    guideEls.hand.classList.add('guide-hidden'); guideEls.bub.classList.add('guide-hidden');
+}
+// 世界座標 → 螢幕(CSS px)座標
+function guideWorldToScreen(wx, wy) {
+    let cam = selfRef.cameras.main, z = cam.zoom, cx = cam.width / 2, cy = cam.height / 2;
+    let cv = selfRef.game.canvas, r = cv.getBoundingClientRect();
+    let k = r.width / (selfRef.scale.width || r.width);
+    return [r.left + (cx + (wx - (cam.scrollX + cx)) * z) * k, r.top + (cy + (wy - (cam.scrollY + cy)) * z) * k];
+}
+function tileCenterScreen(gx, gy) {
+    return guideWorldToScreen(offsetX + (gx - gy) * halfWidth, offsetY + (gx + gy) * halfHeight + halfHeight);
+}
+function tutorialExpandTile() {
+    let best = null, bd = Infinity;
+    for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) {
+        let tl = mapData[y][x]; if (tl.unlocked || !tl.isAdj) continue;
+        let d = Math.hypot(x - centerGrid, y - centerGrid); if (d < bd) { bd = d; best = [x, y]; }
     }
+    return best;
+}
+// 回傳目前教學步驟的 { x, y, icon, hintKey, side }；null = 不顯示
+function guideCurrent() {
+    if (!selfRef || !isGameLoaded || tutorialStep >= 5) return null;
+    let btnPos = id => { let b = hEl(id), r = b && b.getBoundingClientRect(); return (r && r.width > 0) ? [r.left + r.width / 2, r.top + r.height / 2, r] : null; };
+    // 有溫泉蓋好了等著啟用 → 優先指向它
+    let rp = pools.find(p => p.state === 'ready');
+    if (rp && (tutorialStep === 0 || tutorialStep === 3)) { let [x, y] = guideWorldToScreen(rp.screenX, rp.screenY + 16); return { x, y, icon: '👆', hintKey: 'guideActivate' }; }
+    let g;
+    switch (tutorialStep) {
+        case 0: case 3:
+            if (!isBuildMode || activeShopItem) { let b = btnPos('hbtn-build'); if (b) return { x: b[0], y: b[1], icon: '👆', hintKey: 'guideBuildBtn' }; }
+            g = tutorialTargetTile(); if (!g) return null;
+            { let [x, y] = tileCenterScreen(g[0], g[1]); return { x, y, icon: '👇', hintKey: tutorialStep === 0 ? 'guideBuild1' : 'guideBuild2' }; }
+        case 1: { let b = btnPos('hbtn-shop'); if (b) return { x: b[0] - b[2].width / 2 - 24, y: b[1], icon: '👉', hintKey: 'guideShop', side: 'left' }; return null; }
+        case 2: return { x: null, y: null, icon: '', hintKey: 'guideServe' };
+        case 4: g = tutorialExpandTile(); if (!g) return null;
+            { let [x, y] = tileCenterScreen(g[0], g[1]); return { x, y, icon: '👇', hintKey: 'guideExpand' }; }
+    }
+    return null;
+}
+function updateGuide() {
+    if (isAnyOverlayOpen()) { guideHideAll(); return; }
+    let cur = guideCurrent();
+    if (!cur) { guideHideAll(); return; }
+    let e = guideEnsure(), vw = window.innerWidth, vh = window.innerHeight;
+    let key = cur.icon + '|' + cur.hintKey + '|' + currentLang;
+    if (key !== guideLastKey) { guideLastKey = key; e.ic.textContent = cur.icon; e.bub.textContent = t(cur.hintKey); }
+    let hx = cur.x, hy = cur.y;
+    if (hx === null) { // 無明確目標：只顯示泡泡在畫面下方中央
+        e.hand.classList.add('guide-hidden'); e.bub.classList.remove('guide-hidden');
+        e.bub.style.left = (vw / 2) + 'px'; e.bub.style.top = (vh - 110) + 'px'; e.bub.style.transform = 'translate(-50%,-100%)'; return;
+    }
+    // 目標在螢幕外 → 不顯示
+    if (hx < -20 || hy < -20 || hx > vw + 20 || hy > vh + 20) { guideHideAll(); return; }
+    e.hand.classList.remove('guide-hidden'); e.bub.classList.remove('guide-hidden');
+    e.hand.dataset.dir = cur.side || 'down';
+    e.hand.style.left = hx + 'px'; e.hand.style.top = hy + 'px';
+    let bw = e.bub.offsetWidth || 160, bh = e.bub.offsetHeight || 36;
+    let bx, by, tf;
+    if (cur.side === 'left') { bx = hx - 34; by = hy; tf = 'translate(-100%,-50%)'; if (bx - bw < 4) { bx = bw + 4; } }
+    else { by = hy - 38; bx = Math.max(bw / 2 + 4, Math.min(vw - bw / 2 - 4, hx)); tf = 'translate(-50%,-100%)'; if (by - bh < 4) { by = hy + 38 + bh; } }
+    e.bub.style.left = bx + 'px'; e.bub.style.top = by + 'px'; e.bub.style.transform = tf;
 }
 // 教學手指目標：起始島中心附近最近的可建造草地格（已解鎖、status 0、無水池/裝飾/圍牆；與點擊建造的判定一致）
 let tutTile = null;
@@ -1025,9 +1091,9 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.58'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.59'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.58', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.59', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -1369,7 +1435,7 @@ function create() {
                     
                     let pObj = { gridX: p.x, gridY: p.y, screenX: sx, screenY: sy, depthLevel: p.x+p.y, occupants: 0, reserved: 0, nextLevel: p.nextLevel || (p.lvl + 1), maxOccupants: p.max, level: p.lvl, state: p.state, buildEndTime: Date.now() + (p.timeLeft*1000), totalBuildTime: p.total, timeLeft: p.timeLeft, graphics: poolGraphics, barBg: pBar, barFill: pFill, lvlText: lvlTxt, timeText: tTxt };
                     if (p.state === 'ready') {
-                        pObj.readyIcon = selfRef.add.text(sx, sy - 30, '👆', { fontSize: '32px' }).setOrigin(0.5).setDepth(1001);
+                        pObj.readyIcon = selfRef.add.text(sx, sy - 30, '❗', { fontSize: '28px' }).setOrigin(0.5).setDepth(1001);
                         selfRef.tweens.add({ targets: pObj.readyIcon, y: sy - 45, yoyo: true, repeat: -1, duration: 500, ease: 'Sine.easeInOut' });
                     } else if (p.state === 'active' && userSettings.vfx) {
                         pObj.emitter = selfRef.add.particles(sx, sy+6, 'steamTexture', { speed:{min:5,max:20}, angle:{min:250,max:290}, scale:{start:0.5,end:1.5}, alpha:{start:0.6,end:0}, lifespan:2500, frequency:400, blendMode:'ADD' }).setDepth(p.x+p.y+0.05);
@@ -1650,9 +1716,9 @@ function create() {
         if (avatar) pAdd(c, avatar);
         else pText(c, ax, y, o.locked ? '❓' : yokai.emoji, { fontSize: '44px' }).setOrigin(0.5);
         let tx = x - cw / 2 + 14 + 56 + 10, tw = cw - (tx - (x - cw / 2)) - 10;
-        pText(c, tx, y - ch / 2 + 8, o.name, { fontSize: '16px', fill: o.nameColor, wordWrap: { width: tw - 54 }, maxLines: 1 });
+        pText(c, tx, y - ch / 2 + 8, o.name, { fontSize: '16px', fill: o.nameColor, wordWrap: { width: tw - 54, useAdvancedWrap: true }, maxLines: 1 });
         pText(c, x + cw / 2 - 10, y - ch / 2 + 8, o.tag, { fontSize: '14px', fill: o.tagColor }).setOrigin(1, 0);
-        pText(c, tx, y - ch / 2 + 32, o.desc, { fontSize: '14px', fill: o.descColor || UI.dim, fontStyle: 'normal', wordWrap: { width: tw }, maxLines: 3 });
+        pText(c, tx, y - ch / 2 + 32, o.desc, { fontSize: '14px', fill: o.descColor || UI.dim, fontStyle: 'normal', wordWrap: { width: tw, useAdvancedWrap: true }, maxLines: 3 });
     }
 
     function openPokedex() {
@@ -1852,20 +1918,6 @@ function create() {
     window.addEventListener('pagehide', () => saveGameData(true));
 
 
-    function showGuideFinger() {
-        if (guideFinger) {
-            selfRef.tweens.killTweensOf(guideFinger.list[0]);
-            guideFinger.destroy(true);
-        }
-        // container 固定在螢幕上的某點（位置/縮放由 layoutPanels 每 frame 補償 zoom），內部的手指自己上下/左右晃動
-        let side = tutorialStep === 1; // 教學第 2 步：指向右側【商店】按鈕
-        guideFinger = selfRef.add.container(0, 0).setDepth(5000).setScrollFactor(0);
-        let finger = selfRef.add.text(0, 0, side ? '👉' : '👇', { fontSize: '48px' }).setOrigin(0.5).setScrollFactor(0);
-        guideFinger.add(finger);
-        selfRef.tweens.add(side ? { targets: finger, x: -20, yoyo: true, repeat: -1, duration: 400, ease: 'Sine.easeInOut' }
-                                : { targets: finger, y: -20, yoyo: true, repeat: -1, duration: 400, ease: 'Sine.easeInOut' });
-    }
-
     // 任務文字用 key 存（desc 只留給舊存檔）；顯示時才翻譯，切語言即時生效
     function questDesc(q) { return q.key ? t(q.key, q.target) : (q.desc || ''); }
     function generateQuest() {
@@ -1879,13 +1931,7 @@ function create() {
 
         if (tutorialStep < tutorialQuests.length) {
             currentQuest = tutorialQuests[tutorialStep];
-            showGuideFinger(); 
         } else {
-            if (guideFinger) { 
-                selfRef.tweens.killTweensOf(guideFinger.list[0]); 
-                guideFinger.destroy(true); 
-                guideFinger = null; 
-            }
             let types = ['serve', 'build', 'expand']; let type = Phaser.Utils.Array.GetRandom(types);
             let target, key, reward, premium;
             if (type === 'serve') { target = 5+playerLevel*2; questStats.yokaiServed = 0; key = 'qServe'; reward = 100*playerLevel; premium = 0; } 
@@ -2543,7 +2589,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.58" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.59" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
@@ -2889,7 +2935,7 @@ function update(time) {
                 p.state = 'ready'; p.timeLeft = 0; p.barBg.setVisible(false); p.barFill.setVisible(false);
                 if(p.timeText) p.timeText.setVisible(false);
                 if(!p.readyIcon || !p.readyIcon.active) {
-                    p.readyIcon = selfRef.add.text(p.screenX, p.screenY - 30, '👆', { fontSize: '32px' }).setOrigin(0.5).setDepth(1001);
+                    p.readyIcon = selfRef.add.text(p.screenX, p.screenY - 30, '❗', { fontSize: '28px' }).setOrigin(0.5).setDepth(1001);
                     selfRef.tweens.add({ targets: p.readyIcon, y: p.screenY - 45, yoyo: true, repeat: -1, duration: 500, ease: 'Sine.easeInOut' });
                 }
             } else { p.timeLeft = timeLeft; p.barFill.width = 40 * (1 - (timeLeft / p.totalBuildTime)); if(p.timeText) p.timeText.setText(t('secShort', Math.ceil(timeLeft))).setVisible(true); }
@@ -2986,7 +3032,7 @@ function update(time) {
                     if ((ne || nw) && tileInView(vr, sx, sy + 14, 140, 90)) { // 崖壁高約 110、寬約 106：剔除邊界放寬
                         let c = takePooled(cascadePool, activeCascades, mk.cascade, POOL_CAP.cascade); if (!c) continue;
                         activeCascades.push(c);
-                        // v1.0.58：整片瀑布崖壁精靈（wf_cliff：森林山體 + 垂直岩壁 + 瀑布 + 潭）取代舊的小瀑布/裁切山壁/泡沫。
+                        // v1.0.59：整片瀑布崖壁精靈（wf_cliff：森林山體 + 垂直岩壁 + 瀑布 + 潭）取代舊的小瀑布/裁切山壁/泡沫。
                         // 潭中心錨在落水點（河軸線上、距格中心 FALL_FOOT 格），緊接河頭；來源山格的山精靈已在 assignMountainSprites 移除，兩側空山格補山。
                         // 深度 x+y+D_FALL：高於來源/兩側山精靈（x+y-1），低於同對角線上的建築/妖怪。
                         let fx = sx + (ne ? 1 : -1) * FALL_FOOT * halfWidth, fy = sy + halfHeight - FALL_FOOT * halfHeight;

@@ -469,3 +469,12 @@ canvas {
 
 /* 面板（Phaser canvas）開啟時隱藏 HUD，避免 HTML 按鈕蓋住面板上的點擊 */
 #html-ui.panel-open { visibility: hidden; }
+
+/* ══ 新手引導：單一手指 + 對話泡泡（任何面板/彈窗開啟時由 JS 隱藏）══ */
+#guide-hand { position: fixed; z-index: 150; width: 0; height: 0; pointer-events: none; }
+#guide-hand .guide-hand-ic { position: absolute; left: 0; top: 0; font-size: 44px; line-height: 1; transform: translate(-50%,-50%); display: block; animation: guide-bob-y .8s ease-in-out infinite alternate; filter: drop-shadow(0 2px 3px rgba(0,0,0,.6)); }
+#guide-hand[data-dir="left"] .guide-hand-ic { animation-name: guide-bob-x; }
+@keyframes guide-bob-y { from { margin-top: 0; } to { margin-top: -14px; } }
+@keyframes guide-bob-x { from { margin-left: 0; } to { margin-left: 14px; } }
+#guide-bubble { position: fixed; z-index: 150; max-width: min(260px, 70vw); padding: 7px 12px; border-radius: 12px; background: #fff7e0; color: #3a2414; border: 2px solid #c8922a; font: bold 14px/1.35 var(--ui-font, sans-serif); text-align: center; pointer-events: none; box-shadow: 0 3px 8px rgba(0,0,0,.45); }
+.guide-hidden { display: none !important; }
