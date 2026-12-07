@@ -577,8 +577,13 @@ function createDecorObj(scene, itemId, emoji, sx, sy, gx, gy, lvl) {
 // 圍欄升級：Image 換貼圖，Text 換文字
 function setWallLevel(obj, lvl) {
     let key = 'px_fence_lv' + lvl;
-    if (obj.setText) obj.setText(lvl === 2 ? '🛡️' : lvl === 3 ? '🏰' : '🪵');
-    else if (obj.scene && obj.scene.textures.exists(key)) obj.setTexture(key);
+    if (obj.setText) { obj.setText(lvl === 2 ? '🛡️' : lvl === 3 ? '🏰' : '🪵'); return obj; }
+    if (obj.scene && obj.scene.textures.exists(key)) { obj.setTexture(key); return obj; }
+    if (!obj.scene) return obj;
+    // 升級貼圖缺失：以 emoji Text 取代舊圖（位置/深度沿用；createDecorObj 的 Text 位於 sy-15，Image 位於 sy+16）
+    let t = obj.scene.add.text(obj.x, obj.y - 31, lvl === 2 ? '🛡️' : lvl === 3 ? '🏰' : '🪵', { fontSize: '28px' }).setOrigin(0.5).setDepth(obj.depth);
+    obj.destroy();
+    return t; // 呼叫端須改存回傳物件
 }
 // 妖怪頭像圖（UI 用），高度約 size
 function yokaiIconImage(scene, x, y, yokai, size) {
@@ -1064,6 +1069,8 @@ function create() {
     let W0 = this.scale.width, H0 = this.scale.height;
     let worldCx = offsetX, worldCy = offsetY + centerGrid * 2 * halfHeight;
     terrainSeamless = hasPx(this, 'px_terrain') && hasPx(this, 'px_wf_cascade') && MT_KEYS.every(k => hasPx(this, 'px_' + k));
+    // Canvas 渲染器下 Container 內的 Blitter 繪製不可靠（且 Blitter 本身忽略縮放），改走逐格貼圖退路（可正確縮放）
+    if (this.game.renderer.type === Phaser.CANVAS) terrainSeamless = false;
     this.cameras.main.setBackgroundColor(terrainSeamless ? 0x1b687c : 0x0652dd); // 超出海面矩形時也不露出別色
     let oceanBg = this.add.rectangle(worldCx, worldCy, 80000, 60000, terrainSeamless ? 0x1b687c : 0x0652dd, 1).setDepth(-10).setOrigin(0.5, 0.5);
 
@@ -1701,8 +1708,8 @@ function create() {
             if (dIndex > -1) {
                 let d = decors[dIndex];
                 if (d.isWall) {
-                    if (d.level === 1 && score >= 100) { score -= 100; d.level = 2; setWallLevel(d.graphics, 2); showFloatingText(p.worldX, p.worldY, t('toastFenceUp'), '#f1c40f'); } 
-                    else if (d.level === 2 && premiumCoin >= 5) { premiumCoin -= 5; d.level = 3; setWallLevel(d.graphics, 3); showFloatingText(p.worldX, p.worldY, t('toastWallUp'), '#81ecec'); d.light = selfRef.add.graphics().setDepth(clickGx+clickGy - 0.1).setVisible(nightOverlay.fillAlpha > 0); d.light.fillStyle(0xbdc3c7, 0.3); d.light.fillCircle(sx, sy+16, 30); } 
+                    if (d.level === 1 && score >= 100) { score -= 100; d.level = 2; d.graphics = setWallLevel(d.graphics, 2); showFloatingText(p.worldX, p.worldY, t('toastFenceUp'), '#f1c40f'); } 
+                    else if (d.level === 2 && premiumCoin >= 5) { premiumCoin -= 5; d.level = 3; d.graphics = setWallLevel(d.graphics, 3); showFloatingText(p.worldX, p.worldY, t('toastWallUp'), '#81ecec'); d.light = selfRef.add.graphics().setDepth(clickGx+clickGy - 0.1).setVisible(nightOverlay.fillAlpha > 0); d.light.fillStyle(0xbdc3c7, 0.3); d.light.fillCircle(sx, sy+16, 30); } 
                     else if (d.level === 1) { showFloatingText(p.worldX, p.worldY, t('toastNeedAcorn', 100), '#ff7675'); } 
                     else if (d.level === 2) { showFloatingText(p.worldX, p.worldY, t('toastNeedGem', 5), '#ff7675'); }
                     updateUI();
@@ -2224,7 +2231,7 @@ function create() {
 // ---- 連續地面圖層：分塊 Blitter 快取 ----
 const _tDl = new Array(40);
 function buildTerrainChunk(cx, cy) {
-    let bl = null, fg = null; // 沒有任何 bob（純深海）的分塊不配置 Blitter
+    let bl = null, ct = null, fg = null; // 沒有任何 bob（純深海）的分塊不配置 Blitter
     let glint = []; // 海面反光候選格（建塊時算好，免得每次平移重掃）
     let x0 = cx * TCHUNK, y0 = cy * TCHUNK, x1 = Math.min(gridSize, x0 + TCHUNK), y1 = Math.min(gridSize, y0 + TCHUNK);
     for (let y = y0; y < y1; y++) {
@@ -2240,7 +2247,8 @@ function buildTerrainChunk(cx, cy) {
             let sx = offsetX + (x - y) * halfWidth, sy = offsetY + (x + y) * halfHeight, tint = -1;
             for (let i = 0; i < n; i++) {
                 let f = _tDl[i];
-                if (!bl) bl = selfRef.add.blitter(0, 0, 'px_terrain').setScale(1 / ART_RES).setDepth(-5); // 圖集為 2x 解析度，Blitter 整體縮放；bob 座標需乘 ART_RES
+                // 圖集為 2x 解析度；Phaser 的 Blitter 渲染器忽略自身縮放，故把 Blitter 放進縮放後的 Container（WebGL 以 parentMatrix 套用）；bob 座標需乘 ART_RES
+                if (!bl) { bl = selfRef.add.blitter(0, 0, 'px_terrain'); ct = selfRef.add.container(0, 0, [bl]).setScale(ART_S).setDepth(-5); }
                 // 注意：Canvas 渲染器不支援 Bob 色調（setTint 僅 WebGL 有效）；Canvas 下草地/岩石不上色，屬可接受的退化
                 let bob = bl.create((sx - 32) * ART_RES, sy * ART_RES, f); // 縮放後幀左上角落在世界 (sx-32, sy)
                 if ((f >= 12 && f < 20) || (f >= 84 && f < 148)) { // 草地/岩石：低頻色調
@@ -2250,7 +2258,7 @@ function buildTerrainChunk(cx, cy) {
             }
         }
     }
-    return { bl, fg, glint, vis: false };
+    return { bl: ct, fg, glint, vis: false }; // bl 欄位存放包住 Blitter 的 Container
 }
 // 讓包含 (x,y) 及其 8 鄰格的地面分塊失效，下一幀重建
 function destroyChunk(ch) { if (ch.bl) ch.bl.destroy(); if (ch.fg) ch.fg.destroy(); }
@@ -2489,7 +2497,7 @@ function update(time) {
                     else if (tile.status === -3) spr.setTexture(texOr(selfRef,'px_tile_river','river')).setOrigin(0.5, 0);
                     else if (tile.status === -4) spr.setTexture(texOr(selfRef,'px_tile_waterfall','waterfall')).setOrigin(0.5, 0);
                     else spr.setTexture((x+y)%2===0 ? texOr(selfRef,'px_tile_grass1','grass1') : texOr(selfRef,'px_tile_grass2','grass2')).setOrigin(0.5, 0);
-                    spr.setScale(hasPx(selfRef, 'px_tile_grass1') && spr.texture.key.indexOf('px_') === 0 ? ART_S : 1); // 只有 px 貼圖是 2x；程序貼圖維持原尺寸
+                    spr.setScale(spr.texture.key.indexOf('px_') === 0 ? ART_S : 1); // 只有 px 貼圖是 2x；程序貼圖維持原尺寸
                 }
             }
 
