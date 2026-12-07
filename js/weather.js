@@ -30,7 +30,7 @@ const WeatherSystem = {
             if (!isGameLoaded || !userSettings.vfx) return;
             this.current = Math.random() > 0.5 ? 'snow' : 'sakura';
             if(this.current === 'snow') this.snow.start(); else this.sakura.start();
-            showFloatingText(400, 150, this.current === 'snow' ? '❄️ 湯之谷的初雪...' : '🌸 櫻花季開始了...', this.current === 'snow' ? '#81ecec' : '#ff9ff3', '24px', true);
+            showFloatingText(scene.scale.width / 2, 150, t(this.current === 'snow' ? 'wxSnowFirst' : 'wxSakuraFirst'), this.current === 'snow' ? '#81ecec' : '#ff9ff3', '24px', true);
         });
     },
 
@@ -45,13 +45,13 @@ const WeatherSystem = {
         let msg = '', color = '#fff';
 
         if (this.current === 'snow') {
-            this.snow.start(); msg = '❄️ 寒流來襲，下雪了...'; color = '#81ecec';
+            this.snow.start(); msg = t('wxSnow'); color = '#81ecec';
         } else if (this.current === 'sakura') {
-            this.sakura.start(); msg = '🌸 微風徐徐，櫻花飛舞...'; color = '#ff9ff3';
+            this.sakura.start(); msg = t('wxSakura'); color = '#ff9ff3';
         } else {
-            msg = '☀️ 天氣放晴了'; color = '#ffeaa7';
+            msg = t('wxClear'); color = '#ffeaa7';
         }
-        showFloatingText(400, 150, msg, color, '20px', true);
+        showFloatingText(scene.scale.width / 2, 150, msg, color, '20px', true);
     },
 
     applySettings: function() {

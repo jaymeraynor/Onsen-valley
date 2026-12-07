@@ -63,7 +63,11 @@ let mapSeed = null; // 固定地形種子（存檔會保留）
 function mulberry32(a) { return function() { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 
 function getBuildTime(level) { let b = Math.floor(10 * Math.pow(1.8, level - 1)); return staff.foreman ? Math.floor(b*0.5) : b; } 
-function t(key) { return i18n[currentLang][key] || key; }
+// {0} {1}... 會被後面的參數取代；缺字時退回英文
+function t(key, ...args) {
+    let s = (i18n[currentLang] && i18n[currentLang][key]) || i18n.en[key] || key;
+    return args.length ? s.replace(/\{(\d+)\}/g, (m, i) => args[i] !== undefined ? args[i] : m) : s;
+}
 
 // Update all fixed HTML UI text to match currentLang
 function updateHTMLLang() {
@@ -81,14 +85,169 @@ function updateHTMLLang() {
 function hEl(id) { return document.getElementById(id); }
 function hText(id, txt) { let e = hEl(id); if (e) e.textContent = txt; }
 function hShow(id, v)   { let e = hEl(id); if (e) e.style.display = v ? '' : 'none'; }
+// 載入畫面的靜態文字：currentLang 在檔案開頭就決定了，所以一開始就能翻譯
+hText('loading-status', t('loadStatus'));
+hText('loading-enter', t('loadEnter'));
+
+// --- [UI 配色 / 字型：深藍底 + 金邊 + 朱紅/木色標題] ---
+const UI_FONT = '"Noto Sans TC","PingFang TC","Microsoft JhengHei","Hiragino Sans","Yu Gothic","Malgun Gothic",system-ui,sans-serif';
+const UI = {
+    navy: 0x151a33, navyLt: 0x232b57, navyDk: 0x0b0e1f,
+    gold: 0xf6c453, goldDk: 0x8a6a1f, verm: 0xd8432e, vermDk: 0x7d1f14,
+    wood: 0x8a5a2b, woodDk: 0x2a1a10, teal: 0x1f8f86, green: 0x2f8f4e,
+    cream: '#f4ecd8', goldTxt: '#f6c453', dim: '#9aa3c7'
+};
+
+// --- [固定在螢幕上的物件（scrollFactor 0）] ---
+// scrollFactor 0 的物件仍會被主鏡頭 zoom 以「鏡頭中心」為基準縮放，
+// 所以要讓物件出現在螢幕 (sx, sy)，座標要換算成 中心 + (螢幕 - 中心) / zoom，並把物件縮放 1/zoom。
+function placeFixed(obj, sx, sy) {
+    let cam = selfRef.cameras.main, z = cam.zoom, cx = cam.width / 2, cy = cam.height / 2;
+    return obj.setScrollFactor(0).setScale(1 / z).setPosition(cx + (sx - cx) / z, cy + (sy - cy) / z);
+}
 
 // [共用模組] 提升為全域函式，方便所有新模組呼叫
+// isFixed=true 時 x,y 是「螢幕像素座標」（不是世界座標），會自動補償鏡頭縮放
 function showFloatingText(x, y, text, color, fontSize = '18px', isFixed = false) {
-    if (!userSettings.vfx && !isFixed) return; 
+    if (!userSettings.vfx && !isFixed) return;
     if (!selfRef) return;
-    let t = selfRef.add.text(x, y, text, { fontSize: fontSize, fill: color, fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setDepth(2500).setOrigin(0.5);
-    if (isFixed) t.setScrollFactor(0); 
-    selfRef.tweens.add({ targets: t, y: y - 50, alpha: 0, duration: 2000, onComplete: () => t.destroy() });
+    let style = { fontFamily: UI_FONT, fontSize: fontSize, fill: color, fontStyle: 'bold', stroke: '#1a0f08', strokeThickness: isFixed ? 4 : 3, align: 'center' };
+    if (isFixed) style.wordWrap = { width: Math.floor(selfRef.scale.width * 0.9) };
+    let tx = selfRef.add.text(x, y, text, style).setDepth(2500).setOrigin(0.5);
+    let rise = 50;
+    if (isFixed) { placeFixed(tx, x, y); rise = 50 / selfRef.cameras.main.zoom; }
+    selfRef.tweens.add({ targets: tx, y: tx.y - rise, alpha: 0, duration: 2000, onComplete: () => tx.destroy() });
+}
+
+// --- [Phaser 面板共用元件] ---
+let uiClickGuard = 0; // 按下面板按鈕後的短暫時間內，不讓同一次點擊穿透到世界
+function anyPanelOpen() { return !!(dexPanel || rosterPanel || settingsPanel || expedPanel || shopPanel); }
+function closeAllPanels() {
+    if (dexPanel) { dexPanel.destroy(true); dexPanel = null; }
+    if (rosterPanel) { rosterPanel.destroy(true); rosterPanel = null; }
+    if (settingsPanel) { settingsPanel.destroy(true); settingsPanel = null; }
+    if (expedPanel) { expedPanel.destroy(true); expedPanel = null; }
+    if (shopPanel) { shopPanel.destroy(true); shopPanel = null; }
+    uiClickGuard = performance.now() + 250;
+}
+// 新面板：container 放在鏡頭中心，子物件座標皆相對中心
+function newPanel() { return selfRef.add.container(0, 0).setDepth(3000).setScrollFactor(0); }
+// 重畫面板內容（換頁、換語言、視窗大小改變時）
+function refreshPanel(c) {
+    c.removeAll(true);
+    c.renderFn(c);
+    c.lastW = selfRef.scale.width; c.lastH = selfRef.scale.height; c.needsRender = false;
+    placePanel(c);
+}
+function mountPanel(c, renderFn) { c.renderFn = renderFn; refreshPanel(c); return c; }
+// 位置 = 鏡頭中心；縮放 = fit / zoom（抵銷鏡頭 zoom），顯示大小 = fit * 設計尺寸，且不超過螢幕 94%
+function placePanel(c) {
+    let cam = selfRef.cameras.main, W = selfRef.scale.width, H = selfRef.scale.height;
+    let fit = Math.min(1, (W * 0.94) / c.panelW, (H * 0.94) / c.panelH);
+    c.setPosition(cam.width / 2, cam.height / 2).setScale(fit / cam.zoom);
+}
+// 每個 frame：開啟中的面板跟著 zoom / 視窗大小調整；新手指引手指也一併重新定位
+function layoutPanels() {
+    let W = selfRef.scale.width, H = selfRef.scale.height;
+    [dexPanel, rosterPanel, settingsPanel, expedPanel, shopPanel].forEach(c => {
+        if (!c || !c.active) return;
+        if (c.needsRender || c.lastW !== W || c.lastH !== H) refreshPanel(c); else placePanel(c);
+    });
+    if (guideFinger && guideFinger.active) {
+        let ax = W / 2, ay = H / 2;
+        if (tutorialStep === 1) {
+            let b = hEl('hbtn-shop'), r = b && b.getBoundingClientRect();
+            if (r && r.width > 0) { ax = r.left - 30; ay = r.top + r.height / 2; }
+            else { ax = W - 90; ay = 100; }
+        }
+        placeFixed(guideFinger, ax, ay);
+    }
+}
+
+function pAdd(c, o) { if (o.setScrollFactor) o.setScrollFactor(0); c.add(o); return o; }
+function pRect(c, x, y, w, h, fill, alpha) { return pAdd(c, selfRef.add.rectangle(x, y, w, h, fill, alpha === undefined ? 1 : alpha)); }
+function pText(c, x, y, str, o) {
+    let st = Object.assign({ fontFamily: UI_FONT, fontSize: '14px', fill: UI.cream, fontStyle: 'bold' }, o || {});
+    let tx = selfRef.add.text(x, y, str, st);
+    tx.setResolution(2); // 面板會被縮放，文字用 2x 解析度比較清楚
+    try { tx.texture.setFilter(0); } catch (e) {} // pixelArt 預設 NEAREST，縮放文字改用 LINEAR 避免鋸齒
+    return pAdd(c, tx);
+}
+// 木牌/漆牌按鈕：深色外框 + 底部斜面 + 上緣高光；hover 變亮、按下往下 2px 且去掉底部斜面
+function pBtn(c, x, y, w, h, label, o) {
+    o = o || {};
+    let base = o.fill !== undefined ? o.fill : UI.wood;
+    let lit = Phaser.Display.Color.ValueToColor(base).lighten(18).color;
+    let dark = Phaser.Display.Color.ValueToColor(base).darken(18).color;
+    let edge = pRect(c, x, y + 3, w + 4, h + 4, UI.woodDk);
+    let face = pRect(c, x, y, w, h, base).setStrokeStyle(2, UI.woodDk);
+    let shine = pRect(c, x, y - h / 2 + 3, w - 8, 2, 0xffffff, 0.22);
+    let txt = pText(c, x, y - 1, label, { fontSize: o.fontSize || '16px', fill: o.textColor || UI.cream, stroke: '#1a0f08', strokeThickness: 3 }).setOrigin(0.5);
+    let b = { face: face, txt: txt, enabled: o.enabled !== false };
+    let press = down => { let dy = down ? 2 : 0; face.y = y + dy; shine.y = y - h / 2 + 3 + dy; txt.y = y - 1 + dy; edge.setVisible(!down); };
+    face.setInteractive({ useHandCursor: true });
+    face.on('pointerover', () => { if (b.enabled) face.setFillStyle(lit); });
+    face.on('pointerout', () => { face.setFillStyle(b.enabled ? base : dark); press(false); });
+    face.on('pointerup', () => press(false));
+    face.on('pointerdown', () => {
+        if (!b.enabled) return;
+        uiClickGuard = performance.now() + 250;
+        press(true);
+        if (o.onClick) o.onClick();
+    });
+    if (!b.enabled) { face.setFillStyle(dark); txt.setAlpha(0.6); }
+    return b;
+}
+// 面板外框：全螢幕暗幕（吃掉點擊）、藍底金邊雙框、朱紅/木色標題帶 + 關閉鈕
+function panelFrame(c, dw, dh, title, o) {
+    o = o || {};
+    let headH = o.headH || 48;
+    pRect(c, 0, 0, 16000, 16000, 0x05070f, 0.6).setInteractive();
+    pRect(c, 0, 4, dw + 8, dh + 8, UI.navyDk, 0.85);
+    pRect(c, 0, 0, dw, dh, UI.navy).setStrokeStyle(3, UI.gold).setInteractive();
+    pAdd(c, selfRef.add.rectangle(0, 0, dw - 12, dh - 12).setStrokeStyle(1, UI.goldDk));
+    let hy = -dh / 2 + 3 + headH / 2;
+    pRect(c, 0, hy, dw - 6, headH, o.head !== undefined ? o.head : UI.verm);
+    pRect(c, 0, hy - headH / 2 + 2, dw - 6, 2, 0xffffff, 0.25);
+    pRect(c, 0, hy + headH / 2 - 1, dw - 6, 3, 0x000000, 0.35);
+    pText(c, 0, hy, title, { fontSize: '22px', fill: UI.goldTxt, stroke: '#1a0f08', strokeThickness: 4, align: 'center', wordWrap: { width: dw - 2 * headH - 8 } }).setOrigin(0.5);
+    let cb = headH - 14;
+    pBtn(c, dw / 2 - 3 - headH / 2, hy, cb, cb, '✕', { fill: UI.vermDk, fontSize: '18px', onClick: o.onClose || (() => closeAllPanels()) });
+    return { bodyTop: -dh / 2 + 3 + headH, bodyBottom: dh / 2 - 3 };
+}
+// 分頁網格（圖鑑 / 隊伍共用）：橫向螢幕 2 欄、直向 1 欄；依螢幕高度決定每頁列數，保持 fit≈1（字級不縮小）
+function pagedLayout(W, H, cardH, count) {
+    let land = W > H, gap = 8, headH = 48, footH = 44, pad = 10;
+    let dw = Math.max(280, Math.min(land ? 760 : 420, Math.floor(W * 0.94)));
+    let cols = (land && dw >= 480) ? 2 : 1;
+    let maxDh = Math.min(land ? 520 : 640, Math.floor(H * 0.94));
+    let chrome = headH + footH + pad * 2 + 6;
+    let rows = Math.max(1, Math.floor((maxDh - chrome + gap) / (cardH + gap)));
+    rows = Math.min(rows, Math.ceil(count / cols));
+    return { dw: dw, dh: chrome + rows * cardH + (rows - 1) * gap, cols: cols, rows: rows, gap: gap, headH: headH, footH: footH, pad: pad };
+}
+function renderPaged(c, o) {
+    let W = selfRef.scale.width, H = selfRef.scale.height, n = o.items.length;
+    let L = pagedLayout(W, H, o.cardH, Math.max(1, n));
+    let perPage = L.rows * L.cols, pages = Math.max(1, Math.ceil(n / perPage));
+    c.page = Math.min(Math.max(c.page || 0, 0), pages - 1);
+    c.panelW = L.dw; c.panelH = L.dh;
+    let f = panelFrame(c, L.dw, L.dh, o.title, { head: o.head, headH: L.headH });
+    let cardW = (L.dw - 6 - L.pad * 2 - L.gap * (L.cols - 1)) / L.cols;
+    let left = -L.dw / 2 + 3 + L.pad, top = f.bodyTop + L.pad;
+    if (n === 0) {
+        pText(c, 0, top + o.cardH / 2, o.empty, { fontSize: '18px', fill: UI.dim, align: 'center', wordWrap: { width: L.dw - 40 } }).setOrigin(0.5);
+    }
+    o.items.slice(c.page * perPage, c.page * perPage + perPage).forEach((item, i) => {
+        let col = i % L.cols, row = Math.floor(i / L.cols);
+        o.drawCard(c, item, left + cardW / 2 + col * (cardW + L.gap), top + o.cardH / 2 + row * (o.cardH + L.gap), cardW, o.cardH);
+    });
+    if (pages > 1) {
+        let fy = f.bodyBottom - L.footH / 2 - 2;
+        pBtn(c, -90, fy, 56, 32, '◀', { enabled: c.page > 0, onClick: () => { c.page--; c.needsRender = true; } });
+        pText(c, 0, fy, `${c.page + 1}/${pages}`, { fontSize: '18px', fill: UI.goldTxt }).setOrigin(0.5);
+        pBtn(c, 90, fy, 56, 32, '▶', { enabled: c.page < pages - 1, onClick: () => { c.page++; c.needsRender = true; } });
+    }
 }
 
 // --- [像素美術素材] ---
@@ -154,7 +313,7 @@ const config = {
 const game = new Phaser.Game(config);
 
 let uiScore, uiPremium, uiPlayerLvl, uiQuest, uiMode, btnSettings, uiTime, btnTimeToggle, uiExpedTracker, uiBuildCancel, uiSaveSync;
-let dexPanel = null, shopPanel = null, expedPanel = null, rosterPanel = null, settingsPanel = null;
+let dexPanel = null, shopPanel = null, expedPanel = null, rosterPanel = null, settingsPanel = null; // 皆為 container（鏡頭中心為原點）
 let cursor;
 let soundWaterfall, soundDay, soundNight;
 
@@ -232,8 +391,6 @@ function create() {
     selfRef = this;
     this.input.addPointer(1);
     isBuildMode = true; // uses global (so HTML UI can read it)
-    // Panel button tracking (buttons added directly to scene for reliable input)
-    let dexPanelBtns = [], settingsPanelBtns = [], rosterPanelBtns = [], expedPanelBtns = [], shopPanelBtns = [];
 
     if (window.location.protocol !== 'file:') {
         soundWaterfall = this.sound.add('bgm_waterfall', { loop: true, volume: 0.1 });
@@ -272,7 +429,7 @@ function create() {
             loadScreen.appendChild(s);
         }
     }
-    setLoadProgress(10, '初始化中...');
+    setLoadProgress(10, t('loadInit'));
 
     // ------------------------------------
 
@@ -429,6 +586,7 @@ function create() {
                 score = data.score; premiumCoin = data.premiumCoin; playerLevel = data.playerLevel; playerExp = data.playerExp;
                 questStats = data.questStats || { yokaiServed: 0, buildCount: 0, expandCount: 0, decorCount: 0 };
                 currentQuest = data.currentQuest || currentQuest;
+                if (currentQuest && !currentQuest.key) currentQuest.key = tutorialStep < 5 ? 'qTut' + tutorialStep : ({ serve: 'qServe', build: 'qBuild', expand: 'qExpand' })[currentQuest.type]; // 舊存檔補上翻譯 key
                 ownedYokais = data.ownedYokais || [];
                 unlockedIslands = data.unlockedIslands || [0];
                 lastLoginDate  = data.lastLoginDate  || null;
@@ -523,16 +681,16 @@ function create() {
 
     // 幕後生成地圖與讀檔，帶進度條
     this.time.delayedCall(100, () => {
-        setLoadProgress(30, '讀取地圖...');
+        setLoadProgress(30, t('loadMap'));
         if (!loadGameData()) {
-            setLoadProgress(50, '生成島嶼...');
+            setLoadProgress(50, t('loadGen'));
             generateNewMap();
             generateQuest();
         } else {
             // Apply ocean border fix to loaded saves (idempotent — safe to re-run)
             markOceanBorders();
         }
-        setLoadProgress(70, '建立世界...');
+        setLoadProgress(70, t('loadWorld'));
         // Centre camera on main island and set scroll bounds so the player
         // can explore the main island without accidentally revealing far-off islands
         let cx = offsetX + (centerGrid - centerGrid) * halfWidth;
@@ -556,7 +714,7 @@ function create() {
         if (htmlUi) htmlUi.style.display = 'block';
         if (activeExpedition) {
             hShow('hbtn-exped', true);
-            hText('hbtn-exped', activeExpedition.state === 'done' ? '🎁 領獎！' : `🎒 ${Math.ceil(activeExpedition.timeLeft)}s`);
+            hText('hbtn-exped', activeExpedition.state === 'done' ? t('expedClaim') : `🎒 ${Math.ceil(activeExpedition.timeLeft)}s`);
         }
         if (userSettings.music) {
             if (soundWaterfall && !soundWaterfall.isPlaying) soundWaterfall.play();
@@ -570,10 +728,10 @@ function create() {
         }
     }
 
-    this.time.delayedCall(900, () => { setLoadProgress(85, '妖怪就位中...'); });
-    this.time.delayedCall(1400, () => { setLoadProgress(95, '溫泉加熱中...'); });
+    this.time.delayedCall(900, () => { setLoadProgress(85, t('loadYokai')); });
+    this.time.delayedCall(1400, () => { setLoadProgress(95, t('loadHeat')); });
     this.time.delayedCall(1900, () => {
-        setLoadProgress(100, '歡迎來到湯之谷！');
+        setLoadProgress(100, t('loadWelcome'));
         this.time.delayedCall(500, () => { autoEnter(); });
     });
 
@@ -626,12 +784,12 @@ function create() {
         let hBtn = document.getElementById('hbtn-build');
         if (hBtn) {
             hBtn.className = 'hbtn ' + (isBuildMode ? 'hbtn-green' : 'hbtn-red');
-            hBtn.textContent = isBuildMode ? '🔨 建造/升級' : '🔧 升級模式';
+            hBtn.textContent = isBuildMode ? t('modeBuild') : t('modeDemolish');
         }
         updateUI();
     });
 
-    btnSettings = this.add.text(-9999, -9999, '⚙️ Settings', { fontSize: '14px' }).setInteractive().setDepth(2000).setScrollFactor(0).setVisible(false);
+    btnSettings = this.add.text(-9999, -9999, t('btnSettings'), { fontSize: '14px' }).setInteractive().setDepth(2000).setScrollFactor(0).setVisible(false);
     btnSettings.on('pointerdown', () => { if(isGameLoaded) openSettings(); });
 
     let btnDex = this.add.text(-9999, -9999, '', { fontSize: '16px' }).setInteractive().setDepth(2000).setScrollFactor(0).setVisible(false);
@@ -663,65 +821,43 @@ function create() {
         }
     }
 
+    // ── Phaser 面板：Settings / Dex / Roster / Shop / Expedition ──────────────
+    // 每個面板 = 一個放在鏡頭中心的 container（座標相對中心），互動按鈕也在 container 內；
+    // 縮放與位置由 placePanel / layoutPanels（每 frame）依 zoom 與視窗大小維護。
     function openSettings() {
-        if (settingsPanel) {
-            settingsPanel.destroy(true); settingsPanel = null;
-            settingsPanelBtns.forEach(b => b.destroy()); settingsPanelBtns = [];
-            return;
-        }
-        if (dexPanel) { dexPanel.destroy(true); dexPanel = null; dexPanelBtns.forEach(b=>b.destroy()); dexPanelBtns=[]; }
-        if (rosterPanel) { rosterPanel.destroy(true); rosterPanel = null; rosterPanelBtns.forEach(b=>b.destroy()); rosterPanelBtns=[]; }
-        if (shopPanel && shopPanel.visible) { shopPanel.setVisible(false); shopPanelBtns.forEach(b=>b.setVisible(false)); }
-
-        // Container holds ONLY non-interactive visuals
-        let W = selfRef.scale.width, H = selfRef.scale.height;
-        settingsPanel = selfRef.add.container(W/2, H/2).setDepth(4000).setScrollFactor(0);
-        let bg = selfRef.add.rectangle(0, 0, 420, 380, 0x2c3e50, 0.95).setStrokeStyle(4, 0xbdc3c7).setInteractive();
-        let title = selfRef.add.text(0, -150, '⚙️ Settings', { fontSize: '24px', fill: '#fbc531', fontStyle: 'bold' }).setOrigin(0.5);
-        let langLabel = selfRef.add.text(-170, -70, '🌐 Language:', { fontSize: '18px', fill: '#fff' });
-        let muLabel  = selfRef.add.text(-170, -10, '🎵 Music:', { fontSize: '18px', fill: '#fff' });
-        let sfxLabel = selfRef.add.text(-170,  50, '🔊 SFX:',   { fontSize: '18px', fill: '#fff' });
-        let vfxLabel = selfRef.add.text(-170, 110, '✨ VFX:',   { fontSize: '18px', fill: '#fff' });
-        let vfxDesc  = selfRef.add.text(0, 160, '* Disable VFX for better performance.', { fontSize: '14px', fill: '#b2bec3' }).setOrigin(0.5);
-        settingsPanel.add([bg, title, langLabel, muLabel, sfxLabel, vfxLabel, vfxDesc]);
-        settingsPanelBtns = [];
-
-        // Interactive buttons at scene level, positions relative to screen center
-        let cx = W/2, cy = H/2;
-        let closeBtn = selfRef.add.text(cx + 170, cy - 150, '✖', { fontSize: '28px', fill: '#fff' }).setOrigin(0.5).setInteractive().setDepth(4001).setScrollFactor(0);
-        closeBtn.on('pointerdown', () => {
-            if(settingsPanel) { settingsPanel.destroy(true); settingsPanel = null; }
-            settingsPanelBtns.forEach(b => b.destroy()); settingsPanelBtns = [];
-        });
-        settingsPanelBtns.push(closeBtn);
-
-        let langBtn = selfRef.add.text(cx + 80, cy - 70, currentLang.toUpperCase(), { fontSize: '18px', fill: '#f1c40f', backgroundColor: '#34495e', padding:{x:15,y:8} }).setOrigin(0, 0.5).setInteractive().setDepth(4001).setScrollFactor(0);
-        langBtn.on('pointerdown', () => {
+        if (settingsPanel) { closeAllPanels(); return; }
+        closeAllPanels();
+        settingsPanel = mountPanel(newPanel(), renderSettings);
+    }
+    function renderSettings(c) {
+        let W = selfRef.scale.width;
+        let dw = Math.min(440, Math.floor(W * 0.94)), rowH = 46, headH = 48;
+        let dh = 3 + headH + 14 + rowH * 4 + 44 + 3;
+        c.panelW = dw; c.panelH = dh;
+        let f = panelFrame(c, dw, dh, t('btnSettings'), { head: UI.wood, headH: headH });
+        let lx = -dw / 2 + 22, bx = dw / 2 - 22 - 58, y0 = f.bodyTop + 14 + rowH / 2;
+        pText(c, lx, y0, t('setLang'), { fontSize: '18px' }).setOrigin(0, 0.5);
+        pBtn(c, bx, y0, 116, 34, t('btnLang').replace(/^\S+\s*/, ''), { fill: UI.wood, textColor: UI.goldTxt, onClick: () => {
             let idx = availableLangs.indexOf(currentLang);
             currentLang = availableLangs[(idx + 1) % availableLangs.length];
             userSettings.lang = currentLang;
             saveSettings();
-            langBtn.setText(currentLang.toUpperCase());
             updateUI();
             updateHTMLLang();
             syncRealTime();
-        });
-        settingsPanelBtns.push(langBtn);
-
-        function makeToggle(offY, key) {
-            let btn = selfRef.add.text(cx + 80, cy + offY, userSettings[key] ? '✅ ON' : '❌ OFF', { fontSize: '18px', fill: '#fff', backgroundColor: userSettings[key] ? '#27ae60' : '#c0392b', padding:{x:15,y:8} }).setOrigin(0, 0.5).setInteractive().setDepth(4001).setScrollFactor(0);
-            btn.on('pointerdown', () => {
+            c.needsRender = true; // 面板文字也換成新語言
+        } });
+        [['setMusic', 'music'], ['setSfx', 'sfx'], ['setVfx', 'vfx']].forEach(([lbl, key], i) => {
+            let y = y0 + rowH * (i + 1), on = userSettings[key];
+            pText(c, lx, y, t(lbl), { fontSize: '18px' }).setOrigin(0, 0.5);
+            pBtn(c, bx, y, 116, 34, (on ? '✅ ' : '❌ ') + t(on ? 'optOn' : 'optOff'), { fill: on ? UI.green : UI.vermDk, onClick: () => {
                 userSettings[key] = !userSettings[key];
                 saveSettings();
-                btn.setText(userSettings[key] ? '✅ ON' : '❌ OFF');
-                btn.setBackgroundColor(userSettings[key] ? '#27ae60' : '#c0392b');
                 applySettings();
-            });
-            settingsPanelBtns.push(btn);
-        }
-        makeToggle(-10, 'music');
-        makeToggle(50, 'sfx');
-        makeToggle(110, 'vfx');
+                c.needsRender = true;
+            } });
+        });
+        pText(c, 0, f.bodyBottom - 24, t('setVfxHint'), { fontSize: '14px', fill: UI.dim, align: 'center', wordWrap: { width: dw - 30 } }).setOrigin(0.5);
     }
 
     function saveSettings() { localStorage.setItem('yokai_settings', JSON.stringify(userSettings)); }
@@ -731,7 +867,7 @@ function create() {
             if (soundWaterfall && !soundWaterfall.isPlaying) soundWaterfall.play();
             if (soundDay && !soundDay.isPlaying) soundDay.play();
             if (soundNight && !soundNight.isPlaying) soundNight.play();
-            syncRealTime(); 
+            syncRealTime();
         } else {
             if (soundWaterfall) soundWaterfall.stop();
             if (soundDay) soundDay.stop();
@@ -752,71 +888,152 @@ function create() {
         if (typeof WeatherSystem !== 'undefined') WeatherSystem.applySettings();
     }
 
+    function rarityColor(r) { return r === 'SSR' ? UI.gold : (r === 'SR' ? 0xa29bfe : 0x74b9ff); }
+    function rarityTxtColor(r) { return r === 'SSR' ? UI.goldTxt : (r === 'SR' ? '#a29bfe' : '#74b9ff'); }
+    // 卡片共用：頭像放左側，文字區在右側
+    function drawYokaiCard(c, yokai, x, y, cw, ch, o) {
+        pRect(c, x, y + 2, cw, ch, UI.navyDk, 0.7);
+        pRect(c, x, y, cw, ch, UI.navyLt).setStrokeStyle(2, o.stroke);
+        let ax = x - cw / 2 + 14 + 28;
+        let avatar = o.locked ? null : yokaiIconImage(selfRef, ax, y, yokai, 56);
+        if (avatar) pAdd(c, avatar);
+        else pText(c, ax, y, o.locked ? '❓' : yokai.emoji, { fontSize: '44px' }).setOrigin(0.5);
+        let tx = x - cw / 2 + 14 + 56 + 10, tw = cw - (tx - (x - cw / 2)) - 10;
+        pText(c, tx, y - ch / 2 + 8, o.name, { fontSize: '16px', fill: o.nameColor, wordWrap: { width: tw - 54 }, maxLines: 1 });
+        pText(c, x + cw / 2 - 10, y - ch / 2 + 8, o.tag, { fontSize: '14px', fill: o.tagColor }).setOrigin(1, 0);
+        pText(c, tx, y - ch / 2 + 32, o.desc, { fontSize: '14px', fill: o.descColor || UI.dim, fontStyle: 'normal', wordWrap: { width: tw }, maxLines: 3 });
+    }
+
     function openPokedex() {
-        if (dexPanel) {
-            dexPanel.destroy(true); dexPanel = null;
-            dexPanelBtns.forEach(b => b.destroy()); dexPanelBtns = [];
-            return;
-        }
-        if (rosterPanel) { rosterPanel.destroy(true); rosterPanel = null; rosterPanelBtns.forEach(b=>b.destroy()); rosterPanelBtns=[]; }
-        if (settingsPanel) { settingsPanel.destroy(true); settingsPanel = null; settingsPanelBtns.forEach(b=>b.destroy()); settingsPanelBtns=[]; }
-        let W = selfRef.scale.width, H = selfRef.scale.height;
-        dexPanel = selfRef.add.container(0, 0).setDepth(3000).setScrollFactor(0);
-        let bg = selfRef.add.rectangle(W/2, H/2, W, H, 0x000000, 0.85).setInteractive();
-        let title = selfRef.add.text(W/2, 50, t('btnDex'), { fontSize: '32px', fill: '#fbc531', fontStyle: 'bold' }).setOrigin(0.5);
-        dexPanel.add([bg, title]);
-        yokaiDatabase.forEach((yokai, index) => {
-            let rowY = 120 + index * 90;
-            let avatar = (yokai.unlocked && yokaiIconImage(selfRef, 200, rowY, yokai, 56)) || selfRef.add.text(200, rowY, yokai.unlocked ? yokai.emoji : '❓', { fontSize: '48px' }).setOrigin(0.5);
-            let nameStr = yokai.unlocked ? yokai.name[currentLang] : '???';
-            let descStr = yokai.unlocked ? (yokai.affection >= 3 ? yokai.lore[currentLang] : `(❤️ 3)`) : '...';
-            let nameTxt = selfRef.add.text(250, rowY - 20, `${nameStr} [❤️ ${yokai.affection}/3]`, { fontSize: '20px', fill: '#55efc4', fontStyle: 'bold' });
-            let descTxt = selfRef.add.text(250, rowY + 5, descStr, { fontSize: '14px', fill: '#b2bec3', wordWrap: { width: 450 } });
-            dexPanel.add([avatar, nameTxt, descTxt]);
-        });
-        let closeBtn = selfRef.add.text(W - 40, 50, '✖', { fontSize: '28px', fill: '#fff' }).setOrigin(0.5).setInteractive().setDepth(3001).setScrollFactor(0);
-        closeBtn.on('pointerdown', () => {
-            if(dexPanel) { dexPanel.destroy(true); dexPanel = null; }
-            dexPanelBtns.forEach(b => b.destroy()); dexPanelBtns = [];
-        });
-        dexPanelBtns = [closeBtn];
+        if (dexPanel) { closeAllPanels(); return; }
+        closeAllPanels();
+        dexPanel = mountPanel(newPanel(), c => renderPaged(c, {
+            title: t('btnDex'), head: UI.verm, items: yokaiDatabase, cardH: 96, empty: '',
+            drawCard: (c2, yokai, x, y, cw, ch) => drawYokaiCard(c2, yokai, x, y, cw, ch, {
+                locked: !yokai.unlocked,
+                stroke: yokai.unlocked ? rarityColor(yokai.rarity) : 0x4a5278,
+                name: yokai.unlocked ? yokai.name[currentLang] : '???', nameColor: '#55efc4',
+                tag: `❤️ ${yokai.affection}/3`, tagColor: '#ff9fb2',
+                desc: yokai.unlocked ? (yokai.affection >= 3 ? yokai.lore[currentLang] : '(❤️ 3)') : '...'
+            })
+        }));
     }
 
     function openRoster() {
-        if (rosterPanel) {
-            rosterPanel.destroy(true); rosterPanel = null;
-            rosterPanelBtns.forEach(b => b.destroy()); rosterPanelBtns = [];
-            return;
-        }
-        if (dexPanel) { dexPanel.destroy(true); dexPanel = null; dexPanelBtns.forEach(b=>b.destroy()); dexPanelBtns=[]; }
-        if (settingsPanel) { settingsPanel.destroy(true); settingsPanel = null; settingsPanelBtns.forEach(b=>b.destroy()); settingsPanelBtns=[]; }
-        let W = selfRef.scale.width, H = selfRef.scale.height;
-        rosterPanel = selfRef.add.container(0, 0).setDepth(3000).setScrollFactor(0);
-        let bg = selfRef.add.rectangle(W/2, H/2, W, H, 0x1a252f, 0.95).setInteractive();
-        let title = selfRef.add.text(W/2, 50, '🎒 Roster', { fontSize: '32px', fill: '#ff9ff3', fontStyle: 'bold' }).setOrigin(0.5);
-        rosterPanel.add([bg, title]);
+        if (rosterPanel) { closeAllPanels(); return; }
+        closeAllPanels();
+        rosterPanel = mountPanel(newPanel(), c => renderPaged(c, {
+            title: t('btnRoster'), head: UI.teal, items: ownedYokais, cardH: 96, empty: t('rosterEmpty'),
+            drawCard: (c2, yokai, x, y, cw, ch) => drawYokaiCard(c2, yokai, x, y, cw, ch, {
+                stroke: rarityColor(yokai.rarity),
+                name: yokai.name[currentLang], nameColor: yokai.state === 'expedition' ? '#ff7675' : '#55efc4',
+                tag: yokai.rarity, tagColor: rarityTxtColor(yokai.rarity),
+                desc: `✨ ${yokai.trait[currentLang]}`, descColor: '#ffeaa7'
+            })
+        }));
+    }
 
-        if (ownedYokais.length === 0) {
-            rosterPanel.add(selfRef.add.text(W/2, H/2, 'Empty Roster.', { fontSize: '20px', fill: '#b2bec3', align: 'center', lineSpacing: 10 }).setOrigin(0.5));
-        } else {
-            ownedYokais.forEach((yokai, index) => {
-                let col = index % 2; let row = Math.floor(index / 2);
-                let cardX = 220 + col * 360; let cardY = 160 + row * 110;
-                let cardBg = selfRef.add.rectangle(cardX, cardY, 340, 90, 0x34495e, 1).setStrokeStyle(2, yokai.rarity==='SSR' ? 0xf1c40f : (yokai.rarity==='SR' ? 0x9b59b6 : 0xbdc3c7));
-                let avatar = yokaiIconImage(selfRef, cardX - 120, cardY, yokai, 56) || selfRef.add.text(cardX - 120, cardY, yokai.emoji, { fontSize: '42px' }).setOrigin(0.5);
-                let statusColor = yokai.state === 'expedition' ? '#e74c3c' : '#55efc4';
-                let nameTxt = selfRef.add.text(cardX - 80, cardY - 20, `${yokai.name[currentLang]}`, { fontSize: '18px', fill: statusColor, fontStyle: 'bold' });
-                let rarityTxt = selfRef.add.text(cardX + 110, cardY - 20, yokai.rarity, { fontSize: '18px', fill: yokai.rarity==='SSR' ? '#f1c40f' : '#fff', fontStyle: 'bold' });
-                let traitTxt = selfRef.add.text(cardX - 80, cardY + 5, `✨ ${yokai.trait[currentLang]}`, { fontSize: '14px', fill: '#ffeaa7', wordWrap: { width: 220 } });
-                rosterPanel.add([cardBg, avatar, nameTxt, rarityTxt, traitTxt]);
-            });
-        }
-        let closeBtn = selfRef.add.text(W - 40, 50, '✖', { fontSize: '28px', fill: '#fff' }).setOrigin(0.5).setInteractive().setDepth(3001).setScrollFactor(0);
-        closeBtn.on('pointerdown', () => {
-            if(rosterPanel) { rosterPanel.destroy(true); rosterPanel = null; }
-            rosterPanelBtns.forEach(b => b.destroy()); rosterPanelBtns = [];
+    function openShop() {
+        if (shopPanel) { closeAllPanels(); return; }
+        closeAllPanels();
+        shopPanel = mountPanel(newPanel(), renderShop);
+    }
+    function renderShop(c) {
+        let W = selfRef.scale.width, headH = 48, rowH = 62, pad = 10;
+        let dw = Math.min(560, Math.floor(W * 0.94));
+        let dh = 3 + headH + pad + rowH * itemDatabase.length + pad + 3;
+        c.panelW = dw; c.panelH = dh;
+        let f = panelFrame(c, dw, dh, t('shopTitle'), { head: UI.wood, headH: headH });
+        itemDatabase.forEach((item, i) => {
+            let y = f.bodyTop + pad + rowH * i + rowH / 2, left = -dw / 2 + 3 + pad;
+            pRect(c, 0, y, dw - 6 - pad * 2, rowH - 6, UI.navyLt).setStrokeStyle(2, 0x3a4378);
+            let k = decorPxKey(item.id, 1), ix = left + 28;
+            if (hasPx(selfRef, k)) pAdd(c, fitImage(selfRef.add.image(ix, y, k).setOrigin(0.5), 40, 40));
+            else pText(c, ix, y, item.emoji, { fontSize: '28px' }).setOrigin(0.5);
+            let nx = ix + 36, bw = 88, tw = dw - 6 - pad * 2 - (nx - left) - bw - 20;
+            pText(c, nx, y - 12, item.name[currentLang], { fontSize: '16px', wordWrap: { width: tw }, maxLines: 1 }).setOrigin(0, 0.5);
+            pText(c, nx, y + 12, item.price === 0 ? t('free') : `${item.price}${item.currency === 'ACORN' ? '🌰' : '💎'}`, { fontSize: '15px', fill: UI.goldTxt }).setOrigin(0, 0.5);
+            pBtn(c, dw / 2 - 3 - pad - 10 - bw / 2, y, bw, 38, t('buy'), { fill: UI.green, onClick: () => {
+                activeShopItem = item;
+                closeAllPanels();
+                hShow('hud-cancel', true);
+                updateUI();
+            } });
         });
-        rosterPanelBtns = [closeBtn];
+    }
+
+    // 遠征面板：點遠方村莊時開啟；選隊員的卡片超過一排時自動換行
+    function openExpedPanel(clickGx, clickGy, sx, sy) {
+        let dist = Math.floor(Math.sqrt(Math.pow(clickGx-centerGrid, 2) + Math.pow(clickGy-centerGrid, 2)));
+        let baseTime = dist * 8, baseAcorn = dist * 200, baseGem = Math.floor(dist / 3);
+        let selectedTeam = [], available = ownedYokais.filter(y => y.state === 'idle');
+
+        function calcExped() {
+            let tMult = 1.0, aMult = 1.0, gMult = 1.0;
+            selectedTeam.forEach(y => {
+                if(y.id===0) gMult+=0.15;
+                if(y.id===1) tMult-=0.20;
+                if(y.id===2) aMult+=0.30;
+                if(y.id===3) { aMult+=0.10; tMult-=0.10; }
+                if(y.id===4) { aMult+=0.20; gMult+=0.10; } // 櫻花精
+                if(y.id===5) { aMult+=0.15; tMult-=0.15; } // 玄武龜
+                if(y.id===6) { aMult+=0.25; gMult+=0.15; } // 雷獅 SSR
+                if(y.id===7) gMult+=0.20;                   // 月兔
+                if(y.id===8) aMult+=0.10;                   // 蘑菇精
+                if(y.id===9) tMult-=0.15;                   // 海龍童子
+            });
+            return { fTime: Math.max(1, Math.floor(baseTime * tMult)), fAcorn: Math.floor(baseAcorn * aMult), fGem: Math.floor(baseGem * gMult) };
+        }
+
+        function renderExped(c) {
+            let W = selfRef.scale.width, headH = 48, card = 64, cgap = 10, pad = 14;
+            let dw = Math.min(520, Math.floor(W * 0.94));
+            let perRow = Math.max(1, Math.floor((dw - 6 - pad * 2 + cgap) / (card + cgap)));
+            let nRows = Math.ceil(available.length / perRow);
+            let cardsH = available.length ? nRows * card + (nRows - 1) * cgap : 28;
+            let statsH = 76, subH = 24;
+            let dh = 3 + headH + 10 + statsH + 6 + subH + 8 + cardsH + 14 + 42 + 12 + 3;
+            c.panelW = dw; c.panelH = dh;
+            let f = panelFrame(c, dw, dh, t('expedTitle'), { head: UI.verm, headH: headH, onClose: () => closeAllPanels() });
+            let fin = calcExped();
+            let y = f.bodyTop + 10;
+            pText(c, 0, y + statsH / 2, t('expedStats', dist, fin.fTime, fin.fAcorn, fin.fGem), { fontSize: '16px', fill: '#fff', align: 'center', lineSpacing: 6 }).setOrigin(0.5);
+            y += statsH + 6;
+            pText(c, 0, y + subH / 2, `${t('expedPick')}  ${selectedTeam.length}/3`, { fontSize: '15px', fill: UI.goldTxt, align: 'center', wordWrap: { width: dw - 20 } }).setOrigin(0.5);
+            y += subH + 8;
+            if (available.length === 0) {
+                pText(c, 0, y + 14, t('expedNone'), { fontSize: '16px', fill: '#ff7675', align: 'center', wordWrap: { width: dw - 20 } }).setOrigin(0.5);
+            } else {
+                available.forEach((yk, idx) => {
+                    let col = idx % perRow, row = Math.floor(idx / perRow);
+                    let inRow = Math.min(perRow, available.length - row * perRow);
+                    let cx = (col - (inRow - 1) / 2) * (card + cgap), cy = y + card / 2 + row * (card + cgap);
+                    let sel = selectedTeam.some(s => s.id === yk.id);
+                    let rect = pRect(c, cx, cy, card, card, sel ? UI.green : UI.navyLt).setStrokeStyle(sel ? 4 : 2, sel ? 0x55efc4 : rarityColor(yk.rarity));
+                    let icon = yokaiIconImage(selfRef, cx, cy, yk, 48);
+                    if (icon) pAdd(c, icon); else pText(c, cx, cy, yk.emoji, { fontSize: '32px' }).setOrigin(0.5);
+                    rect.setInteractive({ useHandCursor: true });
+                    rect.on('pointerdown', () => {
+                        uiClickGuard = performance.now() + 250;
+                        let fIdx = selectedTeam.findIndex(s => s.id === yk.id);
+                        if (fIdx > -1) selectedTeam.splice(fIdx, 1);
+                        else if (selectedTeam.length < 3) selectedTeam.push(yk);
+                        c.needsRender = true;
+                    });
+                });
+            }
+            let by = f.bodyBottom - 12 - 21, bw = Math.min(170, (dw - 40) / 2);
+            pBtn(c, -bw / 2 - 8, by, bw, 42, t('expedGo'), { fill: UI.green, onClick: () => {
+                let finalData = calcExped();
+                selectedTeam.forEach(y => { y.state = 'expedition'; });
+                activeExpedition = { gx: clickGx, gy: clickGy, sx: sx, sy: sy, dist: dist, timeTotal: finalData.fTime, timeLeft: finalData.fTime, endTime: Date.now() + finalData.fTime * 1000, rewardAcorn: finalData.fAcorn, rewardGem: finalData.fGem, state: 'exploring', team: selectedTeam.map(y=>y.id), marker: selfRef.add.text(sx, sy-40, '🎒', {fontSize:'24px'}).setOrigin(0.5).setDepth(1600) };
+                selfRef.tweens.add({ targets: activeExpedition.marker, y: sy-50, yoyo: true, repeat: -1, duration: 600 });
+                hShow('hbtn-exped', true); showFloatingText(selfRef.scale.width/2, selfRef.scale.height/2, t('expedStart'), '#a29bfe', '24px', true);
+                closeAllPanels(); updateUI();
+            } });
+            pBtn(c, bw / 2 + 8, by, bw, 42, t('expedCancel'), { fill: UI.vermDk, onClick: () => closeAllPanels() });
+        }
+        expedPanel = mountPanel(newPanel(), renderExped);
     }
 
     function syncRealTime() {
@@ -884,23 +1101,28 @@ function create() {
 
 
     function showGuideFinger() {
-        if (guideFinger) { 
-            selfRef.tweens.killTweensOf(guideFinger); 
-            guideFinger.destroy(); 
+        if (guideFinger) {
+            selfRef.tweens.killTweensOf(guideFinger.list[0]);
+            guideFinger.destroy(true);
         }
-        let targetX = 480, targetY = 270;
-        if (tutorialStep === 1) { targetX = 860; targetY = 80; }
-        guideFinger = selfRef.add.text(targetX, targetY, '👇', { fontSize: '48px' }).setOrigin(0.5).setDepth(5000).setScrollFactor(0);
-        selfRef.tweens.add({ targets: guideFinger, y: targetY - 20, yoyo: true, repeat: -1, duration: 400, ease: 'Sine.easeInOut' });
+        // container 固定在螢幕上的某點（位置/縮放由 layoutPanels 每 frame 補償 zoom），內部的手指自己上下/左右晃動
+        let side = tutorialStep === 1; // 教學第 2 步：指向右側【商店】按鈕
+        guideFinger = selfRef.add.container(0, 0).setDepth(5000).setScrollFactor(0);
+        let finger = selfRef.add.text(0, 0, side ? '👉' : '👇', { fontSize: '48px' }).setOrigin(0.5).setScrollFactor(0);
+        guideFinger.add(finger);
+        selfRef.tweens.add(side ? { targets: finger, x: -20, yoyo: true, repeat: -1, duration: 400, ease: 'Sine.easeInOut' }
+                                : { targets: finger, y: -20, yoyo: true, repeat: -1, duration: 400, ease: 'Sine.easeInOut' });
     }
 
+    // 任務文字用 key 存（desc 只留給舊存檔）；顯示時才翻譯，切語言即時生效
+    function questDesc(q) { return q.key ? t(q.key, q.target) : (q.desc || ''); }
     function generateQuest() {
         const tutorialQuests = [
-            { type: 'build', target: 1, desc: '點擊空地，蓋第一座溫泉', reward: 50, premium: 0 },
-            { type: 'decor', target: 1, desc: '點【🛒商店】，買石板路鋪設', reward: 50, premium: 0 },
-            { type: 'serve', target: 1, desc: '等妖怪來泡！點頭頂的🍡/🍼', reward: 100, premium: 2 },
-            { type: 'build', target: 2, desc: '存錢再蓋一座溫泉 (2座)', reward: 150, premium: 3 },
-            { type: 'expand', target: 1, desc: '點迷霧旁的【💰】解鎖領地', reward: 200, premium: 5 }
+            { type: 'build', target: 1, key: 'qTut0', reward: 50, premium: 0 },
+            { type: 'decor', target: 1, key: 'qTut1', reward: 50, premium: 0 },
+            { type: 'serve', target: 1, key: 'qTut2', reward: 100, premium: 2 },
+            { type: 'build', target: 2, key: 'qTut3', reward: 150, premium: 3 },
+            { type: 'expand', target: 1, key: 'qTut4', reward: 200, premium: 5 }
         ];
 
         if (tutorialStep < tutorialQuests.length) {
@@ -908,16 +1130,16 @@ function create() {
             showGuideFinger(); 
         } else {
             if (guideFinger) { 
-                selfRef.tweens.killTweensOf(guideFinger); 
-                guideFinger.destroy(); 
+                selfRef.tweens.killTweensOf(guideFinger.list[0]); 
+                guideFinger.destroy(true); 
                 guideFinger = null; 
             }
             let types = ['serve', 'build', 'expand']; let type = Phaser.Utils.Array.GetRandom(types);
-            let target, desc, reward, premium;
-            if (type === 'serve') { target = 5+playerLevel*2; questStats.yokaiServed = 0; desc = `接待 ${target} 妖怪 (${questStats.yokaiServed}/${target})`; reward = 100*playerLevel; premium = 0; } 
-            else if (type === 'build') { target = questStats.buildCount+1; desc = `啟用新溫泉 (${questStats.buildCount}/${target})`; reward = 200*playerLevel; premium = 2; } 
-            else { target = questStats.expandCount+3; desc = `購新地 (${questStats.expandCount}/${target})`; reward = 500*playerLevel; premium = 5; }
-            currentQuest = { type, target, desc, reward, premium }; 
+            let target, key, reward, premium;
+            if (type === 'serve') { target = 5+playerLevel*2; questStats.yokaiServed = 0; key = 'qServe'; reward = 100*playerLevel; premium = 0; } 
+            else if (type === 'build') { target = questStats.buildCount+1; key = 'qBuild'; reward = 200*playerLevel; premium = 2; } 
+            else { target = questStats.expandCount+3; key = 'qExpand'; reward = 500*playerLevel; premium = 5; }
+            currentQuest = { type, target, key, reward, premium }; 
         }
         updateUI();
     }
@@ -927,7 +1149,7 @@ function create() {
         if (playerExp >= req) {
             playerExp -= req; playerLevel++;
             selfRef.cameras.main.flash(300, 85, 239, 196, 0.3);
-            showFloatingText(480, 270, '🎉 升級 Lv' + playerLevel, '#55efc4', '32px', true);
+            showFloatingText(selfRef.scale.width/2, selfRef.scale.height/2, t('toastLvUp', playerLevel), '#55efc4', '32px', true);
             // Check if any island unlocks at this level
             islandDatabase.forEach(island => {
                 if (island.id !== 0 && !unlockedIslands.includes(island.id) && playerLevel >= island.requiredLevel) {
@@ -945,7 +1167,7 @@ function create() {
                     updateAdjacency();
                     let islandName = island.name[currentLang] || island.name.en;
                     selfRef.time.delayedCall(800, () => {
-                        showFloatingText(480, 200, '🏝️ ' + islandName + ' 解鎖！', '#74b9ff', '28px', true);
+                        showFloatingText(selfRef.scale.width/2, selfRef.scale.height/2 - 70, t('toastIsland', islandName), '#74b9ff', '28px', true);
                         selfRef.cameras.main.flash(500, 116, 185, 255, 0.4);
                     });
                 }
@@ -959,16 +1181,17 @@ function create() {
         // --- HTML HUD updates (fixed overlay, immune to camera zoom) ---
         hText('v-score', score.toLocaleString());
         hText('v-gems',  premiumCoin);
-        hText('hud-lvl', `${t('lvl')} ${playerLevel}  (EXP: ${playerExp} / ${getExpRequired(playerLevel)})`);
-        let questTxt = currentQuest.type === 'serve'  ? `📜 任務 (${questStats.yokaiServed}/${currentQuest.target})` :
-                       currentQuest.type === 'build'  ? `📜 任務 (${questStats.buildCount}/${currentQuest.target})` :
-                                                         `📜 ${currentQuest.desc}`;
+        hText('hud-lvl', `${t('lvl')} ${playerLevel}  (${t('expLabel')}: ${playerExp} / ${getExpRequired(playerLevel)})`);
+        let questTxt = currentQuest.type === 'serve'  ? `📜 ${t('questLabel')} (${questStats.yokaiServed}/${currentQuest.target})` :
+                       currentQuest.type === 'build'  ? `📜 ${t('questLabel')} (${questStats.buildCount}/${currentQuest.target})` :
+                       currentQuest.type === 'expand' && currentQuest.key === 'qExpand' ? `📜 ${t('qExpand')} (${questStats.expandCount}/${currentQuest.target})` :
+                                                         `📜 ${questDesc(currentQuest)}`;
         hText('hud-quest', questTxt);
         // Build button: colour + label
         let hBld = hEl('hbtn-build');
         if (hBld) {
             if (activeShopItem) { hBld.textContent = `🪑 ${activeShopItem.name[currentLang]}`; hBld.className = 'hbtn hbtn-purple'; }
-            else { hBld.textContent = isBuildMode ? '🔨 建造/升級' : '🔧 升級模式'; hBld.className = 'hbtn ' + (isBuildMode ? 'hbtn-green' : 'hbtn-red'); }
+            else { hBld.textContent = isBuildMode ? t('modeBuild') : t('modeDemolish'); hBld.className = 'hbtn ' + (isBuildMode ? 'hbtn-green' : 'hbtn-red'); }
         }
     }
 
@@ -983,7 +1206,7 @@ function create() {
         if (done) { 
             score += currentQuest.reward; premiumCoin += currentQuest.premium; 
             selfRef.addExp(currentQuest.reward); 
-            showFloatingText(480, 100, `🌟 任務完成！+${currentQuest.reward}🌰`, '#ff9ff3', '24px', true);
+            showFloatingText(selfRef.scale.width/2, 100, t('toastQuestDone', currentQuest.reward), '#ff9ff3', '24px', true);
             if (tutorialStep < 5) tutorialStep++; 
             selfRef.time.delayedCall(1000, generateQuest); 
         } else { updateUI(); }
@@ -1033,14 +1256,15 @@ function create() {
             }
             questStats.decorCount++; clearSpawnFailCache();
             selfRef.checkQuests();
-        } else { activeShopItem = null; hShow('hud-cancel', false); showFloatingText(p.worldX, p.worldY, '資金不足', '#ff7675'); }
+        } else { activeShopItem = null; hShow('hud-cancel', false); showFloatingText(p.worldX, p.worldY, t('toastNoFunds'), '#ff7675'); }
     }
 
     this.input.on('pointerdown', (p) => {
         if(!isGameLoaded) return;
+        if (performance.now() < uiClickGuard) return; // 剛按過面板按鈕：這次點擊不算世界點擊
         pointerDownPos.x = p.x; pointerDownPos.y = p.y; lastDragGrid = { x: -1, y: -1 };
         lastPanX = p.x; lastPanY = p.y; // seed pan tracker
-        if (activeShopItem && (!dexPanel && !settingsPanel && (!shopPanel || !shopPanel.visible) && !rosterPanel && !expedPanel)) attemptPlaceItem(p);
+        if (activeShopItem && !anyPanelOpen()) attemptPlaceItem(p);
     });
 
     this.input.on('pointermove', function (p) {
@@ -1054,7 +1278,8 @@ function create() {
             if (pinchStartDist === -1) { pinchStartDist = dist; initialZoom = selfRef.cameras.main.zoom; } 
             else { let scale = dist / pinchStartDist; selfRef.cameras.main.setZoom(Phaser.Math.Clamp(initialZoom * scale, 0.5, 3.0)); }
         } else if (p.isDown) {
-            if (activeShopItem) { attemptPlaceItem(p); }
+            if (anyPanelOpen()) { lastPanX = p.x; lastPanY = p.y; }  // 面板開著時不拖曳地圖
+            else if (activeShopItem) { attemptPlaceItem(p); }
             else {
                 pinchStartDist = -1;
                 if (lastPanX !== -1) {
@@ -1077,12 +1302,13 @@ function create() {
     this.input.on('pointerup', function (p) {
         if(!isGameLoaded) return;
         pinchStartDist = -1; lastDragGrid = { x: -1, y: -1 }; lastPanX = -1; lastPanY = -1;
+        if (performance.now() < uiClickGuard) return;
         // Scale drag-rejection threshold with zoom: at zoom=3 a 5-world-pixel tremor = 15 screen px → wrongly rejected.
         // Use world-space distance so tolerance stays ~12 world pixels regardless of zoom level.
         let zoom = selfRef.cameras.main.zoom;
         let dragThresh = 12 * zoom;
         if (activeShopItem || Math.abs(p.x - p.downX) > dragThresh || Math.abs(p.y - p.downY) > dragThresh) return;
-        if (dexPanel || rosterPanel || settingsPanel || expedPanel || (shopPanel && shopPanel.visible)) return; 
+        if (anyPanelOpen()) return; 
         // No pixel-space guards — UI is HTML overlay, canvas receives only game-area clicks
         let tapIsoX = (p.worldX - offsetX) / halfWidth; let tapIsoY = (p.worldY - offsetY) / halfHeight;
         let clickGx = Math.floor((tapIsoY + tapIsoX) / 2); let clickGy = Math.floor((tapIsoY - tapIsoX) / 2);
@@ -1097,79 +1323,12 @@ function create() {
         if (clickGx < 0 || clickGx >= gridSize || clickGy < 0 || clickGy >= gridSize) return;
         let tile = mapData[clickGy][clickGx]; let sx = offsetX + (clickGx - clickGy) * halfWidth, sy = offsetY + (clickGx + clickGy) * halfHeight;
 
-        if (tile.status === -7) { showFloatingText(p.worldX, p.worldY, '🌊 茫茫大海...', '#74b9ff'); return; }
-        if (tile.status === -6) { showFloatingText(p.worldX, p.worldY, '這是萬丈懸崖！', '#b2bec3'); return; }
+        if (tile.status === -7) { showFloatingText(p.worldX, p.worldY, t('toastSea'), '#74b9ff'); return; }
+        if (tile.status === -6) { showFloatingText(p.worldX, p.worldY, t('toastCliff'), '#b2bec3'); return; }
 
         if (tile.status === -5) {
-            if (activeExpedition && activeExpedition.state !== 'done') { showFloatingText(p.worldX, p.worldY, '已有隊伍在外！', '#ff7675'); return; }
-            let dist = Math.floor(Math.sqrt(Math.pow(clickGx-centerGrid, 2) + Math.pow(clickGy-centerGrid, 2))); 
-            let baseTime = dist * 8; let baseAcorn = dist * 200; let baseGem = Math.floor(dist / 3);
-            let selectedTeam = []; let available = ownedYokais.filter(y => y.state === 'idle');
-
-            expedPanel = selfRef.add.container(480, 270).setDepth(3000).setScrollFactor(0);
-            let eBg = selfRef.add.rectangle(0, 0, 500, 380, 0x34495e, 0.95).setStrokeStyle(4, 0x9b59b6).setInteractive();
-            let eTitle = selfRef.add.text(0, -160, '🏯 遠方村莊', { fontSize: '24px', fill: '#fbc531', fontStyle: 'bold' }).setOrigin(0.5);
-            let statsText = selfRef.add.text(0, -100, '', { fontSize: '18px', fill: '#fff', align: 'center', lineSpacing: 8 }).setOrigin(0.5);
-            let subtitle = selfRef.add.text(0, -35, '👇 選擇出戰隊員 👇', { fontSize: '16px', fill: '#bdc3c7' }).setOrigin(0.5);
-            expedPanel.add([eBg, eTitle, statsText, subtitle]);
-            expedPanelBtns = [];
-
-            function updateExpedStats() {
-                let tMult = 1.0, aMult = 1.0, gMult = 1.0;
-                selectedTeam.forEach(y => {
-                    if(y.id===0) gMult+=0.15;
-                    if(y.id===1) tMult-=0.20;
-                    if(y.id===2) aMult+=0.30;
-                    if(y.id===3) { aMult+=0.10; tMult-=0.10; }
-                    if(y.id===4) { aMult+=0.20; gMult+=0.10; } // 櫻花精
-                    if(y.id===5) { aMult+=0.15; tMult-=0.15; } // 玄武龜
-                    if(y.id===6) { aMult+=0.25; gMult+=0.15; } // 雷獅 SSR
-                    if(y.id===7) gMult+=0.20;                   // 月兔
-                    if(y.id===8) aMult+=0.10;                   // 蘑菇精
-                    if(y.id===9) tMult-=0.15;                   // 海龍童子
-                });
-                let fTime = Math.max(1, Math.floor(baseTime * tMult)); let fAcorn = Math.floor(baseAcorn * aMult); let fGem = Math.floor(baseGem * gMult);
-                statsText.setText(`距離: ${dist} km\n預計時間: ${fTime} 秒\n預計掉落: ${fAcorn}🌰 / ${fGem}💎`);
-                return { fTime, fAcorn, fGem };
-            }
-            updateExpedStats();
-
-            function closeExpedPanel() {
-                if(expedPanel) { expedPanel.destroy(); expedPanel = null; }
-                expedPanelBtns.forEach(b => b.destroy()); expedPanelBtns = [];
-            }
-
-            // Yokai selection cards - scene level
-            if (available.length === 0) {
-                expedPanel.add(selfRef.add.text(0, 30, '無待命中的夥伴', { fontSize: '16px', fill: '#e74c3c' }).setOrigin(0.5));
-            } else {
-                available.forEach((y, idx) => {
-                    let screenX = 480 + (-180 + idx * 80); let screenY = 300;
-                    let card = selfRef.add.rectangle(screenX, screenY, 60, 60, 0x2c3e50, 1).setStrokeStyle(2, 0xbdc3c7).setInteractive().setDepth(3001).setScrollFactor(0);
-                    let icon = selfRef.add.text(screenX, screenY, y.emoji, { fontSize: '32px' }).setOrigin(0.5).setDepth(3001).setScrollFactor(0);
-                    card.on('pointerdown', () => {
-                        let fIdx = selectedTeam.findIndex(sy => sy.id === y.id);
-                        if (fIdx > -1) { selectedTeam.splice(fIdx, 1); card.setFillStyle(0x2c3e50); card.setStrokeStyle(2, 0xbdc3c7); }
-                        else if (selectedTeam.length < 3) { selectedTeam.push(y); card.setFillStyle(0x27ae60); card.setStrokeStyle(3, 0x55efc4); }
-                        updateExpedStats();
-                    });
-                    expedPanelBtns.push(card, icon);
-                });
-            }
-
-            // Yes/No buttons - scene level
-            let eBtnYes = selfRef.add.text(380, 400, '[ 派遣出發 ]', { fontSize: '20px', fill: '#55efc4', backgroundColor: '#27ae60', padding: {x:15,y:8} }).setOrigin(0.5).setInteractive().setDepth(3001).setScrollFactor(0);
-            let eBtnNo  = selfRef.add.text(580, 400, '[ 放棄 ]',    { fontSize: '20px', fill: '#ff7675', backgroundColor: '#c0392b', padding: {x:15,y:8} }).setOrigin(0.5).setInteractive().setDepth(3001).setScrollFactor(0);
-            eBtnNo.on('pointerdown', () => { closeExpedPanel(); });
-            eBtnYes.on('pointerdown', () => {
-                let finalData = updateExpedStats();
-                selectedTeam.forEach(y => { y.state = 'expedition'; });
-                activeExpedition = { gx: clickGx, gy: clickGy, sx: sx, sy: sy, dist: dist, timeTotal: finalData.fTime, timeLeft: finalData.fTime, endTime: Date.now() + finalData.fTime * 1000, rewardAcorn: finalData.fAcorn, rewardGem: finalData.fGem, state: 'exploring', team: selectedTeam.map(y=>y.id), marker: selfRef.add.text(sx, sy-40, '🎒', {fontSize:'24px'}).setOrigin(0.5).setDepth(1600) };
-                selfRef.tweens.add({ targets: activeExpedition.marker, y: sy-50, yoyo: true, repeat: -1, duration: 600 });
-                hShow('hbtn-exped', true); showFloatingText(selfRef.scale.width/2, selfRef.scale.height/2, `探索隊出發！`, '#a29bfe', '24px', true);
-                closeExpedPanel(); updateUI();
-            });
-            expedPanelBtns.push(eBtnYes, eBtnNo);
+            if (activeExpedition && activeExpedition.state !== 'done') { showFloatingText(p.worldX, p.worldY, t('toastExpedBusy'), '#ff7675'); return; }
+            openExpedPanel(clickGx, clickGy, sx, sy);
             return;
         }
 
@@ -1179,9 +1338,9 @@ function create() {
                 if (score >= cost) {
                     score -= cost; tile.unlocked = true; questStats.expandCount++; clearSpawnFailCache(); updateAdjacency(); 
                     selfRef.cameras.main.flash(200, 255, 255, 255, 0.2); 
-                    showFloatingText(p.worldX, p.worldY, '解鎖領地！', '#55efc4'); selfRef.addExp(50); selfRef.checkQuests();
-                } else { showFloatingText(p.worldX, p.worldY, `擴張需 ${cost} 🌰`, '#ff7675'); }
-            } else { showFloatingText(p.worldX, p.worldY, '需與領地相鄰', '#b2bec3'); }
+                    showFloatingText(p.worldX, p.worldY, t('toastLandOk'), '#55efc4'); selfRef.addExp(50); selfRef.checkQuests();
+                } else { showFloatingText(p.worldX, p.worldY, t('toastLandCost', cost), '#ff7675'); }
+            } else { showFloatingText(p.worldX, p.worldY, t('toastNeedAdj'), '#b2bec3'); }
             return; 
         }
 
@@ -1194,10 +1353,10 @@ function create() {
             if (dIndex > -1) {
                 let d = decors[dIndex];
                 if (d.isWall) {
-                    if (d.level === 1 && score >= 100) { score -= 100; d.level = 2; setWallLevel(d.graphics, 2); showFloatingText(p.worldX, p.worldY, '升級圍欄', '#f1c40f'); } 
-                    else if (d.level === 2 && premiumCoin >= 5) { premiumCoin -= 5; d.level = 3; setWallLevel(d.graphics, 3); showFloatingText(p.worldX, p.worldY, '升級城牆', '#81ecec'); d.light = selfRef.add.graphics().setDepth(clickGx+clickGy - 0.1).setVisible(nightOverlay.fillAlpha > 0); d.light.fillStyle(0xbdc3c7, 0.3); d.light.fillCircle(sx, sy+16, 30); } 
-                    else if (d.level === 1) { showFloatingText(p.worldX, p.worldY, '需 100 🌰', '#ff7675'); } 
-                    else if (d.level === 2) { showFloatingText(p.worldX, p.worldY, '需 5 💎', '#ff7675'); }
+                    if (d.level === 1 && score >= 100) { score -= 100; d.level = 2; setWallLevel(d.graphics, 2); showFloatingText(p.worldX, p.worldY, t('toastFenceUp'), '#f1c40f'); } 
+                    else if (d.level === 2 && premiumCoin >= 5) { premiumCoin -= 5; d.level = 3; setWallLevel(d.graphics, 3); showFloatingText(p.worldX, p.worldY, t('toastWallUp'), '#81ecec'); d.light = selfRef.add.graphics().setDepth(clickGx+clickGy - 0.1).setVisible(nightOverlay.fillAlpha > 0); d.light.fillStyle(0xbdc3c7, 0.3); d.light.fillCircle(sx, sy+16, 30); } 
+                    else if (d.level === 1) { showFloatingText(p.worldX, p.worldY, t('toastNeedAcorn', 100), '#ff7675'); } 
+                    else if (d.level === 2) { showFloatingText(p.worldX, p.worldY, t('toastNeedGem', 5), '#ff7675'); }
                     updateUI();
                 }
                 return; 
@@ -1209,10 +1368,10 @@ function create() {
         if (isBuildMode) {
             if (targetPool && targetPool.state === 'waiting_upgrade') {
                 if (targetPool.occupants === 0 && targetPool.reserved === 0) { startUpgrade(targetPool, targetPool.nextLevel); }
-                else { showFloatingText(p.worldX, p.worldY, '工程排程中', '#f1c40f'); }
+                else { showFloatingText(p.worldX, p.worldY, t('toastQueued'), '#f1c40f'); }
                 return;
             }
-            if (targetPool && targetPool.state === 'waiting_demolish') { showFloatingText(p.worldX, p.worldY, '工程排程中', '#f1c40f'); return; }
+            if (targetPool && targetPool.state === 'waiting_demolish') { showFloatingText(p.worldX, p.worldY, t('toastQueued'), '#f1c40f'); return; }
             if (targetPool && targetPool.state === 'ready') {
                 targetPool.state = 'active'; 
                 if(targetPool.readyIcon) { 
@@ -1225,17 +1384,17 @@ function create() {
                     if (!targetPool.emitter) { targetPool.emitter = selfRef.add.particles(sx, sy+6, 'steamTexture', { speed:{min:5,max:20}, angle:{min:250,max:290}, scale:{start:0.5,end:1.5}, alpha:{start:0.6,end:0}, lifespan:2500, frequency:400, blendMode:'ADD' }).setDepth(targetPool.depthLevel+0.05); } else { targetPool.emitter.start(); targetPool.emitter.visible = true; }
                 }
                 let expGain = targetPool.level * 50; selfRef.addExp(expGain); questStats.buildCount++; selfRef.checkQuests();
-                showFloatingText(p.worldX, p.worldY, `✨ 啟用！(+${expGain}EXP)`, '#55efc4'); return; 
+                showFloatingText(p.worldX, p.worldY, t('toastActivated', expGain), '#55efc4'); return; 
             }
             if (targetPool && targetPool.state === 'building') {
                 let skipCost = Math.ceil(targetPool.timeLeft / 10); 
-                if (premiumCoin >= skipCost) { premiumCoin -= skipCost; targetPool.buildEndTime = Date.now(); showFloatingText(p.worldX, p.worldY, `⏩ 加速 (-${skipCost}💎)`, '#81ecec'); updateUI(); } 
+                if (premiumCoin >= skipCost) { premiumCoin -= skipCost; targetPool.buildEndTime = Date.now(); showFloatingText(p.worldX, p.worldY, t('toastSpeedUp', skipCost), '#81ecec'); updateUI(); } 
                 return; 
             }
             let nextLevel = status + 1; 
             if (nextLevel > 10) return;
             let requiredLv = unlockLevels[nextLevel];
-            if (playerLevel < requiredLv) { showFloatingText(p.worldX, p.worldY, `需老闆Lv.${requiredLv}解鎖!`, '#ff7675'); return; }
+            if (playerLevel < requiredLv) { showFloatingText(p.worldX, p.worldY, t('toastNeedLv', requiredLv), '#ff7675'); return; }
 
             let cost = getCost(nextLevel);
             if (score >= cost) {
@@ -1249,22 +1408,22 @@ function create() {
                     let lvlTxt = selfRef.add.text(sx, sy + 35, 'Lv.1', { fontSize: '14px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(clickGx+clickGy + 0.2).setVisible(false);
                     let tTxt = selfRef.add.text(sx, sy + 45, '', { fontSize: '13px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(clickGx+clickGy + 0.2);
                     pools.push({ gridX: clickGx, gridY: clickGy, screenX: sx, screenY: sy, depthLevel: clickGx+clickGy, occupants: 0, reserved: 0, maxOccupants: getCapacity(1), level: 1, state: 'building', buildEndTime: endTime, totalBuildTime: buildDuration, graphics: poolGraphics, barBg: pBar, barFill: pFill, lvlText: lvlTxt, timeText: tTxt });
-                    showFloatingText(p.worldX, p.worldY, '施工🚧', '#f39c12');
+                    showFloatingText(p.worldX, p.worldY, t('toastBuilding'), '#f39c12');
                 } else {
-                    if (targetPool.occupants > 0 || targetPool.reserved > 0) { targetPool.state = 'waiting_upgrade'; targetPool.nextLevel = nextLevel; showFloatingText(p.worldX, p.worldY, '⏳ 預約升級', '#f1c40f');
+                    if (targetPool.occupants > 0 || targetPool.reserved > 0) { targetPool.state = 'waiting_upgrade'; targetPool.nextLevel = nextLevel; showFloatingText(p.worldX, p.worldY, t('toastUpgradeQueued'), '#f1c40f');
                     } else { startUpgrade(targetPool, nextLevel); }
                 }
-            } else { showFloatingText(p.worldX, p.worldY, `需 ${cost} 🌰`, '#ff7675'); }
+            } else { showFloatingText(p.worldX, p.worldY, t('toastNeedAcorn', cost), '#ff7675'); }
         } else {
             if (targetPool) {
-                if (targetPool.state === 'waiting_upgrade' || targetPool.state === 'waiting_demolish') { showFloatingText(p.worldX, p.worldY, '工程排程中', '#f1c40f'); return; }
-                if (targetPool.occupants > 0 || targetPool.reserved > 0) { targetPool.state = 'waiting_demolish'; showFloatingText(p.worldX, p.worldY, '⏳ 預約拆除', '#e74c3c');
+                if (targetPool.state === 'waiting_upgrade' || targetPool.state === 'waiting_demolish') { showFloatingText(p.worldX, p.worldY, t('toastQueued'), '#f1c40f'); return; }
+                if (targetPool.occupants > 0 || targetPool.reserved > 0) { targetPool.state = 'waiting_demolish'; showFloatingText(p.worldX, p.worldY, t('toastDemolishQueued'), '#e74c3c');
                 } else { executeDemolish(targetPool); }
             } else {
                 let dIndex = decors.findIndex(d => d.gx === clickGx && d.gy === clickGy);
                 if (dIndex > -1) {
                     let d = decors[dIndex]; d.graphics.destroy(); if(d.light) d.light.destroy();
-                    decors.splice(dIndex, 1); clearSpawnFailCache(); showFloatingText(p.worldX, p.worldY, `💥 拆除`, '#b2bec3');
+                    decors.splice(dIndex, 1); clearSpawnFailCache(); showFloatingText(p.worldX, p.worldY, t('toastDemolished'), '#b2bec3');
                 }
             }
         }
@@ -1293,41 +1452,6 @@ function create() {
         graphics.fillStyle(c.w, 0.9); graphics.beginPath(); graphics.moveTo(sx, sy); graphics.lineTo(sx+halfWidth*v*0.8, sy+16); graphics.lineTo(sx, sy+32); graphics.lineTo(sx-halfWidth*v*0.8, sy+16); graphics.closePath(); graphics.fillPath();
     }
 
-    shopPanel = this.add.container(this.scale.width/2, this.scale.height/2).setDepth(3000).setScrollFactor(0).setVisible(false);
-    let shopBg = this.add.rectangle(0, 0, 600, 450, 0x2d3436, 0.95).setStrokeStyle(4, 0xf39c12).setInteractive();
-    shopPanel.add([shopBg, this.add.text(0, -190, t('shopTitle'), { fontSize:'28px', fontStyle:'bold' }).setOrigin(0.5)]);
-    itemDatabase.forEach((item, i) => {
-        let rowY = -120 + (i * 55);
-        { let k = decorPxKey(item.id, 1); shopPanel.add(hasPx(this, k) ? fitImage(this.add.image(-220, rowY, k).setOrigin(0.5), 40, 40) : this.add.text(-220, rowY, item.emoji, { fontSize:'28px' }).setOrigin(0.5)); }
-        shopPanel.add(this.add.text(-180, rowY, item.name[currentLang], { fontSize:'16px' }).setOrigin(0, 0.5));
-        let priceTxt = item.price === 0 ? 'FREE' : `${item.price}${item.currency==='ACORN'?'🌰':'💎'}`;
-        shopPanel.add(this.add.text(120, rowY, priceTxt, { fontSize:'16px', fill:'#f1c40f' }).setOrigin(0.5));
-    });
-
-    // Interactive shop buttons at scene level; positions computed from current scale
-    let buildShopBtns = () => {
-        let W = selfRef.scale.width, H = selfRef.scale.height;
-        shopPanel.setPosition(W/2, H/2);
-        // close button
-        let shopClose = selfRef.add.text(W/2 + 260, H/2 - 200, '✖', { fontSize:'28px', fill:'#fff' }).setInteractive().setDepth(3001).setScrollFactor(0).setVisible(false);
-        shopClose.on('pointerdown', () => { shopPanel.setVisible(false); shopPanelBtns.forEach(b => b.setVisible(false)); });
-        shopPanelBtns.push(shopClose);
-        // buy buttons
-        itemDatabase.forEach((item, i) => {
-            let btnY = H/2 + (-120 + i * 55);
-            let buyBtn = selfRef.add.text(W/2 + 220, btnY, `[ ${t('buy')} ]`, { fontSize:'16px', fill:'#55efc4' }).setInteractive().setDepth(3001).setScrollFactor(0).setVisible(false);
-            buyBtn.on('pointerdown', () => {
-                activeShopItem = item;
-                shopPanel.setVisible(false);
-                shopPanelBtns.forEach(b => b.setVisible(false));
-                hShow('hud-cancel', true);
-                updateUI();
-            });
-            shopPanelBtns.push(buyBtn);
-        });
-    };
-    buildShopBtns();
-
     function startUpgrade(targetPool, nextLevel) {
         let buildDuration = getBuildTime(nextLevel); let endTime = Date.now() + (buildDuration*1000);
         targetPool.level = nextLevel; targetPool.state = 'building'; targetPool.buildEndTime = endTime; targetPool.totalBuildTime = buildDuration; targetPool.maxOccupants = getCapacity(nextLevel);
@@ -1337,7 +1461,7 @@ function create() {
         if (!targetPool.timeText) targetPool.timeText = selfRef.add.text(targetPool.screenX, targetPool.screenY + 25, '', { fontSize: '13px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(targetPool.depthLevel + 0.2);
         targetPool.timeText.setVisible(true);
         mapData[targetPool.gridY][targetPool.gridX].status = nextLevel;
-        showFloatingText(targetPool.screenX, targetPool.screenY - 40, '施工開始🚧', '#f39c12');
+        showFloatingText(targetPool.screenX, targetPool.screenY - 40, t('toastBuildStart'), '#f39c12');
     }
 
     function executeDemolish(targetPool) {
@@ -1352,7 +1476,7 @@ function create() {
         if(targetPool.lvlText) targetPool.lvlText.destroy();
         if(targetPool.timeText) targetPool.timeText.destroy(); 
         mapData[targetPool.gridY][targetPool.gridX].status = 0; let pIndex = pools.indexOf(targetPool); if(pIndex > -1) pools.splice(pIndex, 1);
-        showFloatingText(targetPool.screenX, targetPool.screenY - 40, `💥 退款 (+${refund})`, '#fbc531');
+        showFloatingText(targetPool.screenX, targetPool.screenY - 40, t('toastRefund', refund), '#fbc531');
     }
 
     let initialNpcs = [ { e: '👮', t: 'patrol' }, { e: '🧹', t: 'sweep' }, { e: '🧹', t: 'sweep' } ];
@@ -1407,8 +1531,9 @@ function create() {
         let dbEntry = Phaser.Utils.Array.GetRandom(yokaiDatabase);
         if (!dbEntry.unlocked) {
             dbEntry.unlocked = true;
-            let unlockUI = selfRef.add.text(480, 100, t('msgUnlock') + dbEntry.emoji, { fontSize: '24px', fill: '#fbc531', backgroundColor: 'rgba(0,0,0,0.7)', padding: 10 }).setOrigin(0.5).setDepth(2000).setScrollFactor(0);
-            selfRef.tweens.add({ targets: unlockUI, y: 50, alpha: 0, duration: 3000, delay: 1000, onComplete: () => unlockUI.destroy() });
+            let unlockUI = selfRef.add.text(0, 0, t('msgUnlock') + dbEntry.emoji, { fontFamily: UI_FONT, fontStyle: 'bold', fontSize: '24px', fill: '#f6c453', stroke: '#1a0f08', strokeThickness: 4, backgroundColor: 'rgba(21,26,51,0.9)', padding: 10, align: 'center', wordWrap: { width: Math.floor(selfRef.scale.width * 0.9) } }).setOrigin(0.5).setDepth(2000);
+            placeFixed(unlockUI, selfRef.scale.width / 2, 100);
+            selfRef.tweens.add({ targets: unlockUI, y: unlockUI.y - 50 / selfRef.cameras.main.zoom, alpha: 0, duration: 3000, delay: 1000, onComplete: () => unlockUI.destroy() });
         }
 
         targetPool.reserved++; 
@@ -1447,7 +1572,7 @@ function create() {
                         if (dbEntry.affection >= 3 && !ownedYokais.find(y => y.id === dbEntry.id)) {
                             ownedYokais.push({ ...dbEntry, level: 1, state: 'idle' });
                             selfRef.cameras.main.flash(300, 255, 255, 100, 0.4);
-                            showFloatingText(480, 150, `🎉 ${dbEntry.name[currentLang]}！`, '#f1c40f', '28px', true);
+                            showFloatingText(selfRef.scale.width/2, 150, `🎉 ${dbEntry.name[currentLang]}！`, '#f1c40f', '28px', true);
                         }
                         selfRef.time.delayedCall(50, () => { if(affectionBubble) { affectionBubble.destroy(); affectionBubble = null; } });
                     });
@@ -1504,7 +1629,7 @@ function create() {
 
     // These Phaser buttons are kept invisible — their handlers are called via window.GameAPI
     let btnShopUI = this.add.text(-9999, -9999, t('btnShop'), { fontSize:'18px' }).setInteractive().setDepth(1000).setScrollFactor(0).setVisible(false);
-    btnShopUI.on('pointerdown', () => { if(isGameLoaded) { shopPanel.setVisible(true); shopPanelBtns.forEach(b=>b.setVisible(true)); } });
+    btnShopUI.on('pointerdown', () => { if(isGameLoaded) openShop(); });
 
     let btnRosterUI = this.add.text(-9999, -9999, '🎒', { fontSize:'18px' }).setInteractive().setDepth(1000).setScrollFactor(0).setVisible(false);
     btnRosterUI.on('pointerdown', () => { if(isGameLoaded) openRoster(); });
@@ -1564,7 +1689,7 @@ function create() {
     let offlineReadyAt = 0;
     function isOtherModalOpen() {
         let vis = id => { let e = document.getElementById(id); return e && e.style.display !== 'none'; };
-        return vis('login-modal') || vis('gacha-modal') || !!(dexPanel || rosterPanel || settingsPanel || expedPanel || (shopPanel && shopPanel.visible));
+        return vis('login-modal') || vis('gacha-modal') || anyPanelOpen();
     }
     function tryShowOffline() {
         if (pendingOffline && performance.now() >= offlineReadyAt && !isOtherModalOpen()) showPendingOffline();
@@ -1610,7 +1735,7 @@ function create() {
             let isCurrent = i === day;
             let isPast = i < day;
             box.className = 'login-day-box' + (isCurrent ? ' today' : '') + (isPast ? ' claimed' : '');
-            box.innerHTML = `<div class="login-day-num">Day ${i+1}</div><div class="login-day-icon">${r.icon}</div><div class="login-day-lbl">${r.label[currentLang] || r.label['en']}</div>`;
+            box.innerHTML = `<div class="login-day-num">${t('loginDay', i+1)}</div><div class="login-day-icon">${r.icon}</div><div class="login-day-lbl">${r.label[currentLang] || r.label['en']}</div>`;
             grid.appendChild(box);
         }
         document.getElementById('login-streak-num').textContent = loginStreak;
@@ -1641,7 +1766,7 @@ function create() {
         // 有SSR就閃光
         if (results.some(y => y.rarity === 'SSR')) {
             selfRef.cameras.main.flash(600, 255, 220, 50, 0.6);
-            showFloatingText(selfRef.scale.width/2, selfRef.scale.height/3, '✨ S級！', '#f1c40f', '32px', true);
+            showFloatingText(selfRef.scale.width/2, selfRef.scale.height/3, t('toastSsr'), '#f1c40f', '32px', true);
         }
     }
 
@@ -1750,6 +1875,7 @@ function create() {
 
 function update() {
     if (!isGameLoaded) return; 
+    layoutPanels(); // 面板/固定 UI 跟著鏡頭 zoom 與視窗大小調整
 
     let now = Date.now();
     for (let i = 0; i < pools.length; i++) {
@@ -1774,7 +1900,7 @@ function update() {
         activeExpedition.timeLeft = Math.max(0, (activeExpedition.endTime - Math.max(now, maxSeenTime)) / 1000);
         if (activeExpedition.timeLeft <= 0 && clockOk) {
             activeExpedition.state = 'done'; activeExpedition.marker.setText('🎁'); 
-            hText('hbtn-exped', '🎁 領獎！');
+            hText('hbtn-exped', t('expedClaim'));
         } else { hText('hbtn-exped', `🎒 ${Math.max(1, Math.ceil(activeExpedition.timeLeft))}s`); }
     }
 
