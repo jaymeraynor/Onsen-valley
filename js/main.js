@@ -710,7 +710,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.56`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.57`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -1011,9 +1011,9 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.56'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.57'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.56', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.57', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -2529,7 +2529,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.56" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.57" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
@@ -2965,24 +2965,40 @@ function update(time) {
                     activeMt.push(m);
                     if (mapData[y][x].unlocked) m.clearTint(); else m.setTint(0x8c8c8c);
                     m.setTexture('px_' + MT_KEYS[v]).setOrigin(MT_ANCHOR[v][0] / m.width, MT_ANCHOR[v][1] / m.height)
-                     .setPosition(sx + mountainJitterX(x, y), sy + 16 + mountainJitterY(x, y)).setScale(ART_S, ART_S * MT_VS).setDepth(x + y).setVisible(true);
+                     .setCrop().setPosition(sx + mountainJitterX(x, y), sy + 16 + mountainJitterY(x, y)).setScale(ART_S, ART_S * MT_VS).setDepth(x + y).setVisible(true); // setCrop()：清掉池中精靈曾當瀑布崖壁時的裁切
                 } else if (st === -4) {
                     let sx = offsetX + (x - y) * halfWidth, sy = offsetY + (x + y) * halfHeight;
                     let ne = y > 0 && mapData[y - 1][x].status === -2, nw = x > 0 && mapData[y][x - 1].status === -2;
-                    if ((ne || nw) && tileInView(vr, sx, sy + 14, 80, 32)) {
+                    if ((ne || nw) && tileInView(vr, sx, sy + 14, 140, 90)) { // 崖壁高約 110、寬約 106：剔除邊界放寬
                         let c = takePooled(cascadePool, activeCascades, mk.cascade, POOL_CAP.cascade); if (!c) continue;
                         activeCascades.push(c);
                         // 落水點在河軸線上（距格中心 FALL_FOOT 格）；前景河帶（D_FALL-0.01）< 泡沫（D_FALL-0.005）< 瀑布（D_FALL），深度 x+y-0.98：只高於來源山精靈（x+y-1），低於同一對角線上的建築/裝飾/水池/妖怪（x+y-1+0.05..0.1）
                         let fx = sx + (ne ? 1 : -1) * FALL_FOOT * halfWidth, fy = sy + halfHeight - FALL_FOOT * halfHeight, csy = ART_S;
+                        // 崖壁背景（v1.0.57）：每座瀑布都在來源山格上畫一片專用山壁（山精靈裁掉錨點以下的山腳），不論來源格有無山精靈（mtVar -1 時舊版瀑布懸空在草地上）。
+                        // 崖底落在來源山格中心（緊接河頭），水平置於來源格中心與落水點之間（沿用來源圖樣時與來源山精靈完全重合）；瀑布頂端貼在崖壁上緣往下 22%，向下延伸到落水點。
+                        // 深度 x+y+D_FALL-0.015：高於來源山精靈（x+y-1），低於前景河帶（D_FALL-0.01）/ 泡沫 / 瀑布。
                         let mx = ne ? x : x - 1, my = ne ? y - 1 : y, mv = mtVar[my * gridSize + mx];
-                        if (mv >= 0) { // 瀑布頂端貼在來源山峰頂附近（山精靈頂端往下 12%），向下延伸到落水點，不再懸空
-                            let mfr = selfRef.textures.getFrame('px_' + MT_KEYS[mv]), mTop = offsetY + (mx + my) * halfHeight + 16 + mountainJitterY(mx, my) - MT_ANCHOR[mv][1] * ART_S * MT_VS;
-                            let topY = mTop + 0.06 * (mfr ? mfr.height : 100) * ART_S * MT_VS;
-                            csy = Math.max(0.3, Math.min(3.2,(fy - topY) / (0.97 * 116)));
+                        let cv = mv >= 5 ? mv : 6; // 中/大峰沿用來源圖樣，其餘用 mt_m2（高崖）
+                        let msx = offsetX + (mx - my) * halfWidth + mountainJitterX(mx, my), msy = offsetY + (mx + my) * halfHeight + 16 + mountainJitterY(mx, my);
+                        let cl = takePooled(mtPool, activeMt, mk.mt, POOL_CAP.mt), topY = fy - 0.97 * 116 * ART_S;
+                        if (cl) {
+                            activeMt.push(cl);
+                            cl.setTexture('px_' + MT_KEYS[cv]);
+                            let cw = cl.width, ch = cl.height, ay = MT_ANCHOR[cv][1];
+                            cl.setOrigin(MT_ANCHOR[cv][0] / cw, ay / ch).setCrop(0, 0, cw, Math.min(ch, ay + 10))
+                              .setPosition(cv === mv ? msx : (msx + fx) / 2, msy).setScale(ART_S, ART_S * MT_VS).setDepth(x + y + D_FALL - 0.015).setVisible(true);
+                            if (mapData[my][mx].unlocked) cl.clearTint(); else cl.setTint(0x8c8c8c);
+                            topY = msy - ay * ART_S * MT_VS * (1 - 0.22);
                         }
+                        csy = Math.max(0.3, Math.min(3.2, (fy - topY) / (0.97 * 116)));
                         c.setPosition(fx, fy).setScale(ART_S * 2.2, csy).setDepth(x + y + D_FALL).setVisible(true);
                         let sp = takePooled(springPool, activeSprings, mk.spring, POOL_CAP.cascade);
-                        if (sp) { activeSprings.push(sp); sp.setFrame(F_SPRING + (ne ? 0 : 1)).setPosition(sx - 32, sy).setDepth(x + y + D_FALL - 0.005).setVisible(true); if (mapData[y][x].unlocked) sp.clearTint(); else sp.setTint(0x8c8c8c); }
+                        if (sp) { // 落水泡沫：以落水點為錨放大（配合 2.2 倍寬瀑布）
+                            activeSprings.push(sp);
+                            sp.setFrame(F_SPRING + (ne ? 0 : 1)).setOrigin((fx - (sx - 32)) * ART_RES / 128, (fy - sy) * ART_RES / 64)
+                              .setPosition(fx, fy).setScale(ART_S * 1.9, ART_S * 1.6).setDepth(x + y + D_FALL - 0.005).setVisible(true);
+                            if (mapData[y][x].unlocked) sp.clearTint(); else sp.setTint(0x8c8c8c);
+                        }
                     }
                 }
             }
