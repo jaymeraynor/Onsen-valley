@@ -2217,9 +2217,9 @@ function buildTerrainChunk(cx, cy) {
     for (let y = y0; y < y1; y++) {
         for (let x = x0; x < x1; x++) {
             let st0 = mapData[y][x].status;
-            if (!mapData[y][x].unlocked && st0 !== -7 && st0 !== -8 && st0 !== -5) { // 霧：與舊的逐格霧精靈同位置（中心 sx,sy → 左上 sx-32, sy-16）
+            if (!mapData[y][x].unlocked && st0 !== -7 && st0 !== -8 && st0 !== -5) { // 霧：左上角與地面幀一致（sx-32, sy），對齊格子菱形；舊的逐格霧精靈以中心為原點，位置不同
                 if (!fg) fg = selfRef.add.blitter(0, 0, 'fog').setDepth(-4);
-                fg.create(offsetX + (x - y) * halfWidth - 32, offsetY + (x + y) * halfHeight - 16);
+                fg.create(offsetX + (x - y) * halfWidth - 32, offsetY + (x + y) * halfHeight);
             }
             if ((st0 === -7 || st0 === -8) && hash2(x, y, terrainSN + 1001) < 0.02) glint.push(x, y);
             let n = tileDrawList(x, y, _tDl);
