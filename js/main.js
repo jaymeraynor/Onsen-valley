@@ -57,7 +57,7 @@ let tilePool = [], fogPool = [], signPool = [], villagePool = [];
 let activeTiles = [], activeFogs = [], activeSigns = [], activeVillages = [];
 let mapData = [];
 const DEBUG_MODE = new URLSearchParams(location.search).get('debug') === '1';
-// 連續地面圖層（v1.0.51）：每 16x16 格一個 Blitter，快取並以 LRU 回收
+// 連續地面圖層（v1.0.52）：每 16x16 格一個 Blitter，快取並以 LRU 回收
 const TCHUNK = 16, TCHUNK_MAX = 64;
 let terrainSeamless = false;      // px_terrain 與山/瀑布貼圖都載入成功才啟用；否則走舊的逐格貼圖
 let terrainChunks = new Map();    // key cy*1000+cx -> { bl, vis }
@@ -73,7 +73,7 @@ let mapSeed = null; // 固定地形種子（存檔會保留）
 // Deterministic PRNG so terrain is identical on every load
 function mulberry32(a) { return function() { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 
-// ---- 地形雜訊與生成輔助（v1.0.51；與 work/seamless/terrain_ref.py 1:1 對應）----
+// ---- 地形雜訊與生成輔助（v1.0.52；與 work/seamless/terrain_ref.py 1:1 對應）----
 function hash2(ix, iy, s) {
     let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(s, 1442695041)) | 0;
     h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16;
@@ -182,8 +182,8 @@ function legacyIsBeach(x, y) {
 
 // 山的圖樣：每個山格先是低矮岩丘，只有在 5x5 內雜湊值最大者才成為山峰（依山密度決定大小）
 const MT_KEYS = ['mt_r1', 'mt_r2', 'mt_r3', 'mt_s1', 'mt_s2', 'mt_m1', 'mt_m2', 'mt_l1', 'mt_l2'];
-// 圖中落在格子中心 (sx, sy+16) 的像素
-const MT_ANCHOR = [[47,45],[43,38],[49,50],[41,54],[39,49],[51,83],[49,76],[57,116],[55,105]];
+// 圖（2x 解析度，單位為貼圖像素）中落在格子中心 (sx, sy+16) 的像素
+const MT_ANCHOR = [[101,32],[92,41],[106,60],[88,84],[83,86],[110,47],[106,105],[124,144],[120,146]];
 let mtVar = new Int8Array(0); // 每格山圖樣索引；-1 = 只有岩石地面（或非山）
 let terrainSN = 0;
 // 瀑布（-4）必須緊鄰山（東北 x,y-1 或西北 x-1,y）；山被購買/覆寫清掉後降為河流（-3）
@@ -253,16 +253,12 @@ function isRiverish(x, y) {
 }
 const T_EDGE = [[0, -1], [1, 0], [0, 1], [-1, 0]];     // NE, SE, SW, NW
 const T_CORNER = [[-1, -1], [1, -1], [1, 1], [-1, 1]]; // N, E, S, W
-function edgeVariant(x, y, e) {
-    let a, b, c;
-    if (e === 0) { a = x; b = y; c = 0; } else if (e === 2) { a = x; b = y + 1; c = 0; } else if (e === 1) { a = x + 1; b = y; c = 1; } else { a = x; b = y; c = 1; }
-    return ((hash2(a * 2 + b, b * 3 + c, 77) * 3) | 0) % 3;
-}
 // 一格的圖集 frame 清單（由下而上疊）；寫入 out，回傳數量
 const _tEc = [0, 0, 0, 0], _tCc = [0, 0, 0, 0];
 function tileDrawList(x, y, out) {
     let n = 0, c = tclass(x, y);
-    out[n++] = c * 16 + (x & 3) + 4 * (y & 3);
+    let v = (x & 1) + 2 * (y & 1); // 位置變體
+    out[n++] = c * 4 + v;
     let waterSelf = c <= T_SHALLOW;
     for (let e = 0; e < 4; e++) {
         let nx = x + T_EDGE[e][0], ny = y + T_EDGE[e][1];
@@ -271,10 +267,10 @@ function tileDrawList(x, y, out) {
         _tCc[e] = (waterSelf && isRiverish(nx, ny)) ? T_SHALLOW : tclass(nx, ny);
     }
     for (let U = c + 1; U < 5; U++) {
-        let base = 80 + (U - 1) * 16, eon = 0;
-        for (let e = 0; e < 4; e++) if (_tEc[e] >= U) { eon |= 1 << e; out[n++] = base + e * 3 + edgeVariant(x, y, e); }
+        let base = 20 + (U - 1) * 32 + v * 8, eon = 0;
+        for (let e = 0; e < 4; e++) if (_tEc[e] >= U) { eon |= 1 << e; out[n++] = base + e; }
         for (let k = 0; k < 4; k++) {
-            if (_tCc[k] >= U && !(eon & (1 << k)) && !(eon & (1 << ((k + 3) % 4)))) out[n++] = base + 12 + k;
+            if (_tCc[k] >= U && !(eon & (1 << k)) && !(eon & (1 << ((k + 3) % 4)))) out[n++] = base + 4 + k;
         }
     }
     let st = mapData[y][x].status;
@@ -287,10 +283,10 @@ function tileDrawList(x, y, out) {
             if (ns === -3 || ns === -4 || ns === -7 || ns === -8) mask |= 1 << e;
             if (st === -4 && ns === -2 && (e === 0 || e === 3)) mask |= 1 << e; // 瀑布：朝山的方向打開
         }
-        out[n++] = 144 + mask;
-        if (st === -4) out[n++] = 160;
+        out[n++] = 148 + mask;
+        if (st === -4) out[n++] = 164;
     } else if (waterSelf) {
-        for (let e = 0; e < 4; e++) if (isRiverish(x + T_EDGE[e][0], y + T_EDGE[e][1])) out[n++] = 161 + e;
+        for (let e = 0; e < 4; e++) if (isRiverish(x + T_EDGE[e][0], y + T_EDGE[e][1])) out[n++] = 165 + e;
     }
     return n;
 }
@@ -354,7 +350,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.png`) < 0) img.src = `img/ui/icon_${name}.png?v=1.0.51`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.52`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -367,13 +363,13 @@ function hShow(id, v)   { let e = hEl(id); if (e) e.style.display = v ? '' : 'no
 hText('loading-status', t('loadStatus'));
 hText('loading-enter', t('loadEnter'));
 
-// --- [UI 配色 / 字型：深藍底 + 金邊 + 朱紅/木色標題] ---
+// --- [UI 配色 / 字型：深漆木底 + 金邊 + 朱紅/木色標題] ---
 const UI_FONT = '"Noto Sans TC","PingFang TC","Microsoft JhengHei","Hiragino Sans","Yu Gothic","Malgun Gothic",system-ui,sans-serif';
 const UI = {
-    navy: 0x151a33, navyLt: 0x232b57, navyDk: 0x0b0e1f,
+    navy: 0x3b2414, navyLt: 0x5a3a22, navyDk: 0x24150b,
     gold: 0xf6c453, goldDk: 0x8a6a1f, verm: 0xd8432e, vermDk: 0x7d1f14,
-    wood: 0x8a5a2b, woodDk: 0x2a1a10, teal: 0x1f8f86, green: 0x2f8f4e,
-    cream: '#f4ecd8', goldTxt: '#f6c453', dim: '#9aa3c7'
+    wood: 0x9a6a38, woodDk: 0x2a1a10, teal: 0x1f8f86, green: 0x2f8f4e,
+    cream: '#f4ecd8', goldTxt: '#f6c453', dim: '#c9b79a'
 };
 
 // --- [固定在螢幕上的物件（scrollFactor 0）] ---
@@ -450,48 +446,60 @@ function pText(c, x, y, str, o) {
     let st = Object.assign({ fontFamily: UI_FONT, fontSize: '14px', fill: UI.cream, fontStyle: 'bold' }, o || {});
     let tx = selfRef.add.text(x, y, str, st);
     tx.setResolution(2); // 面板會被縮放，文字用 2x 解析度比較清楚
-    try { tx.texture.setFilter(0); } catch (e) {} // pixelArt 預設 NEAREST，縮放文字改用 LINEAR 避免鋸齒
+    try { tx.texture.setFilter(0); } catch (e) {} // 文字貼圖固定用 LINEAR 避免縮放鋸齒
     return pAdd(c, tx);
 }
-// 木牌/漆牌按鈕：深色外框 + 底部斜面 + 上緣高光；hover 變亮、按下往下 2px 且去掉底部斜面
+// 圓角漆面：Graphics 畫圓角矩形（fill 可附淡淡的上緣高光），回傳 Graphics
+function pRound(c, x, y, w, h, fill, o) {
+    o = o || {};
+    let r = o.r !== undefined ? o.r : 10, g = o.g || selfRef.add.graphics();
+    if (o.g) g.clear();
+    if (o.shadow) { g.fillStyle(0x000000, o.shadow); g.fillRoundedRect(x - w / 2, y - h / 2 + (o.shadowDy || 3), w, h, r); }
+    g.fillStyle(fill, o.alpha === undefined ? 1 : o.alpha); g.fillRoundedRect(x - w / 2, y - h / 2, w, h, r);
+    if (o.shine) { g.fillStyle(0xffffff, o.shine); g.fillRoundedRect(x - w / 2 + 3, y - h / 2 + 2, w - 6, Math.max(4, h * 0.42), { tl: r - 2, tr: r - 2, bl: 3, br: 3 }); }
+    if (o.stroke !== undefined) { g.lineStyle(o.strokeW || 1.5, o.stroke, o.strokeA === undefined ? 1 : o.strokeA); g.strokeRoundedRect(x - w / 2, y - h / 2, w, h, r); }
+    return o.g ? g : pAdd(c, g);
+}
+// 木牌/漆牌按鈕：圓角漆面 + 柔和陰影 + 上緣高光；hover 變亮、按下往下 1px
 function pBtn(c, x, y, w, h, label, o) {
     o = o || {};
     let base = o.fill !== undefined ? o.fill : UI.wood;
-    let lit = Phaser.Display.Color.ValueToColor(base).lighten(18).color;
-    let dark = Phaser.Display.Color.ValueToColor(base).darken(18).color;
-    let edge = pRect(c, x, y + 3, w + 4, h + 4, UI.woodDk);
-    let face = pRect(c, x, y, w, h, base).setStrokeStyle(2, UI.woodDk);
-    let shine = pRect(c, x, y - h / 2 + 3, w - 8, 2, 0xffffff, 0.22);
-    let txt = pText(c, x, y - 1, label, { fontSize: o.fontSize || '16px', fill: o.textColor || UI.cream, stroke: '#1a0f08', strokeThickness: 3 }).setOrigin(0.5);
-    let b = { face: face, txt: txt, enabled: o.enabled !== false };
-    let press = down => { let dy = down ? 2 : 0; face.y = y + dy; shine.y = y - h / 2 + 3 + dy; txt.y = y - 1 + dy; edge.setVisible(!down); };
-    face.setInteractive({ useHandCursor: true });
-    face.on('pointerover', () => { if (b.enabled) face.setFillStyle(lit); });
-    face.on('pointerout', () => { face.setFillStyle(b.enabled ? base : dark); press(false); });
-    face.on('pointerup', () => press(false));
-    face.on('pointerdown', (pointer) => {
+    let lit = Phaser.Display.Color.ValueToColor(base).lighten(14).color;
+    let dark = Phaser.Display.Color.ValueToColor(base).darken(22).color;
+    let b = { txt: null, enabled: o.enabled !== false }, gfx = null;
+    gfx = pRound(c, x, y, w, h, base, { r: 9 }); // 先建立 Graphics（維持在文字與熱區下方），之後只重畫不換層級
+    let draw = (color, dy) => { pRound(c, x, y + dy, w, h, color, { g: gfx, r: 9, shadow: dy ? 0.18 : 0.32, shadowDy: dy ? 1 : 3, shine: 0.2, stroke: 0xf6c453, strokeW: 1, strokeA: 0.45 }); };
+    draw(b.enabled ? base : dark, 0);
+    let hit = pRect(c, x, y, w, h, 0xffffff, 0.001);
+    b.face = hit;
+    let txt = pText(c, x, y - 1, label, { fontSize: o.fontSize || '16px', fill: o.textColor || UI.cream, stroke: '#2a1608', strokeThickness: 3 }).setOrigin(0.5);
+    b.txt = txt;
+    let press = down => { txt.y = y - 1 + (down ? 1 : 0); draw(b.enabled ? base : dark, down ? 1 : 0); };
+    hit.setInteractive({ useHandCursor: true });
+    hit.on('pointerover', () => { if (b.enabled) draw(lit, 0); });
+    hit.on('pointerout', () => { press(false); });
+    hit.on('pointerup', () => press(false));
+    hit.on('pointerdown', (pointer) => {
         if (pointer) panelPointers.set(pointer.id, pointer.downTime);
         if (!b.enabled) return;
         uiClickGuard = performance.now() + 250;
         press(true);
         if (o.onClick) o.onClick();
     });
-    if (!b.enabled) { face.setFillStyle(dark); txt.setAlpha(0.6); }
+    if (!b.enabled) txt.setAlpha(0.6);
     return b;
 }
-// 面板外框：全螢幕暗幕（吃掉點擊）、藍底金邊雙框、朱紅/木色標題帶 + 關閉鈕
+// 面板外框：全螢幕暗幕（吃掉點擊）、深漆圓角底 + 金色細線、木色標題帶 + 關閉鈕
 function panelFrame(c, dw, dh, title, o) {
     o = o || {};
     let headH = o.headH || 48;
     pRect(c, 0, 0, 16000, 16000, 0x05070f, 0.6).setInteractive();
-    pRect(c, 0, 4, dw + 8, dh + 8, UI.navyDk, 0.85);
-    pRect(c, 0, 0, dw, dh, UI.navy).setStrokeStyle(3, UI.gold).setInteractive();
-    pAdd(c, selfRef.add.rectangle(0, 0, dw - 12, dh - 12).setStrokeStyle(1, UI.goldDk));
+    pRound(c, 0, 0, dw, dh, UI.navy, { r: 14, shadow: 0.38, shadowDy: 5, stroke: UI.gold, strokeW: 2, strokeA: 0.75 });
+    pRect(c, 0, 0, dw, dh, 0xffffff, 0.001).setInteractive(); // 吃掉面板內的點擊
+    pRound(c, 0, 0, dw - 12, dh - 12, UI.navy, { r: 10, alpha: 0, stroke: UI.goldDk, strokeW: 1, strokeA: 0.8 });
     let hy = -dh / 2 + 3 + headH / 2;
-    pRect(c, 0, hy, dw - 6, headH, o.head !== undefined ? o.head : UI.verm);
-    pRect(c, 0, hy - headH / 2 + 2, dw - 6, 2, 0xffffff, 0.25);
-    pRect(c, 0, hy + headH / 2 - 1, dw - 6, 3, 0x000000, 0.35);
-    pText(c, 0, hy, title, { fontSize: '22px', fill: UI.goldTxt, stroke: '#1a0f08', strokeThickness: 4, align: 'center', wordWrap: { width: dw - 2 * headH - 8 } }).setOrigin(0.5);
+    pRound(c, 0, hy, dw - 8, headH, o.head !== undefined ? o.head : UI.verm, { r: 11, shine: 0.16, shadow: 0.25, shadowDy: 2 });
+    pText(c, 0, hy, title, { fontSize: '22px', fill: UI.goldTxt, stroke: '#2a1608', strokeThickness: 4, align: 'center', wordWrap: { width: dw - 2 * headH - 8 } }).setOrigin(0.5);
     let cb = headH - 14;
     pBtn(c, dw / 2 - 3 - headH / 2, hy, cb, cb, '✕', { fill: UI.vermDk, fontSize: '18px', onClick: o.onClose || (() => closeAllPanels()) });
     return { bodyTop: -dh / 2 + 3 + headH, bodyBottom: dh / 2 - 3 };
@@ -540,9 +548,13 @@ const PX_SPRITES = [
     'npc_patrol','npc_sweep'
 ];
 for (let i = 0; i < 10; i++) PX_SPRITES.push('yk_' + i);
-const PX_CORNER_Y = { px_pool_lv1:16, px_pool_lv2:16, px_pool_lv3:20, px_pool_lv4:23, px_pool_lv5:25, px_tile_mountain:68 };
-// 溫泉池顯示縮放（以磚底角為錨點，Lv4/Lv5 圖更大）
-const PX_POOL_SCALE = { 1:1, 2:1, 3:1, 4:1.15, 5:1.3 };
+// 所有世界貼圖以 2x 解析度繪製，顯示時乘 1/ART_RES；版面（64x32 格、深度、位置）不變
+const ART_RES = 2;
+const ART_S = 1 / ART_RES;
+// 磚菱形左右頂點所在的貼圖像素列（2x 貼圖像素）
+const PX_CORNER_Y = { px_pool_lv1:35, px_pool_lv2:47, px_pool_lv3:38, px_pool_lv4:40, px_pool_lv5:46, px_tile_mountain:61 };
+// 溫泉池顯示縮放：貼圖本身已含等級大小差異，只需 1/ART_RES
+const PX_POOL_SCALE = { 1:1, 2:1, 3:1, 4:1, 5:1 };
 function texOr(scene, pxKey, fallbackKey) { return scene.textures.exists(pxKey) ? pxKey : fallbackKey; }
 function hasPx(scene, pxKey) { return scene.textures.exists(pxKey); }
 // 把 Image 縮放到可放入 maxW x maxH（不放大）
@@ -552,12 +564,12 @@ function decorPxKey(itemId, lvl) { return itemId === 'fence' ? 'px_fence_lv' + M
 function createDecorObj(scene, itemId, emoji, sx, sy, gx, gy, lvl) {
     let key = decorPxKey(itemId, lvl);
     if (itemId === 'path') {
-        if (hasPx(scene, key)) return scene.add.image(sx, sy, key).setOrigin(0.5, 0).setDepth(gx+gy+0.05);
+        if (hasPx(scene, key)) return scene.add.image(sx, sy, key).setOrigin(0.5, 0).setScale(ART_S).setDepth(gx+gy+0.05);
         let pathG = scene.add.graphics().setDepth(gx+gy+0.05);
         pathG.fillStyle(0x7f8c8d, 1); pathG.beginPath(); pathG.moveTo(sx, sy); pathG.lineTo(sx+halfWidth-4, sy+14); pathG.lineTo(sx, sy+28); pathG.lineTo(sx-halfWidth+4, sy+14); pathG.closePath(); pathG.fillPath();
         return pathG;
     }
-    if (hasPx(scene, key)) return scene.add.image(sx, sy+16, key).setOrigin(itemId === 'torii' ? 20.5/46 : 0.5, itemId === 'torii' ? 57/64 : 1).setDepth(gx+gy+0.1);
+    if (hasPx(scene, key)) return scene.add.image(sx, sy+16, key).setOrigin(itemId === 'torii' ? 0.2407 : 0.5, itemId === 'torii' ? 0.98 : 0.97).setScale(ART_S).setDepth(gx+gy+0.1);
     let fb = emoji;
     if (itemId === 'fence') { if (lvl === 2) fb = '🛡️'; else if (lvl === 3) fb = '🏰'; }
     return scene.add.text(sx, sy-15, fb, { fontSize: '28px' }).setOrigin(0.5).setDepth(gx+gy+0.1);
@@ -573,16 +585,17 @@ function yokaiIconImage(scene, x, y, yokai, size) {
     let key = 'px_' + yokai.key;
     if (!hasPx(scene, key)) return null;
     let img = scene.add.image(x, y, key).setOrigin(0.5);
-    img.setScale(size / img.height);
+    img.setScale(Math.min(1, size / img.height)); // 不放大超過原圖
     return img;
 }
 
 // --- [增加手機版自動縮放適配] ---
 const config = {
     type: Phaser.AUTO,
-    backgroundColor: '#0652dd',
-    pixelArt: true,
-    roundPixels: true,
+    backgroundColor: '#1b687c',
+    antialias: true,
+    roundPixels: false,
+    render: { mipmapFilter: 'LINEAR_MIPMAP_LINEAR' },
     scale: {
         parent: 'game-wrap',
         mode: Phaser.Scale.RESIZE,
@@ -600,8 +613,8 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.png?v=1.0.51'));
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas.png?v=1.0.51', { frameWidth: 64, frameHeight: 32 }); // 連續地面圖集
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.52'));
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas.webp?v=1.0.52', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x1024，16 欄；168 之後為空白填充）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -1051,15 +1064,15 @@ function create() {
     let W0 = this.scale.width, H0 = this.scale.height;
     let worldCx = offsetX, worldCy = offsetY + centerGrid * 2 * halfHeight;
     terrainSeamless = hasPx(this, 'px_terrain') && hasPx(this, 'px_wf_cascade') && MT_KEYS.every(k => hasPx(this, 'px_' + k));
-    this.cameras.main.setBackgroundColor(terrainSeamless ? 0x175e71 : 0x0652dd); // 超出海面矩形時也不露出別色
-    let oceanBg = this.add.rectangle(worldCx, worldCy, 80000, 60000, terrainSeamless ? 0x175e71 : 0x0652dd, 1).setDepth(-10).setOrigin(0.5, 0.5);
+    this.cameras.main.setBackgroundColor(terrainSeamless ? 0x1b687c : 0x0652dd); // 超出海面矩形時也不露出別色
+    let oceanBg = this.add.rectangle(worldCx, worldCy, 80000, 60000, terrainSeamless ? 0x1b687c : 0x0652dd, 1).setDepth(-10).setOrigin(0.5, 0.5);
 
     if (terrainSeamless) {
-        for(let i=0; i<2000; i++) mtPool.push(this.add.image(0,0,'px_mt_r1').setVisible(false));
-        for(let i=0; i<100; i++) cascadePool.push(this.add.image(0,0,'px_wf_cascade').setVisible(false).setOrigin(0.5, 1));
-        if (hasPx(this, 'px_wave_glint')) for(let i=0; i<40; i++) glintPool.push(this.add.image(0,0,'px_wave_glint').setVisible(false).setDepth(-4.9));
+        for(let i=0; i<2000; i++) mtPool.push(this.add.image(0,0,'px_mt_r1').setScale(ART_S).setVisible(false));
+        for(let i=0; i<100; i++) cascadePool.push(this.add.image(0,0,'px_wf_cascade').setScale(ART_S).setVisible(false).setOrigin(0.5, 0.97));
+        if (hasPx(this, 'px_wave_glint')) for(let i=0; i<40; i++) glintPool.push(this.add.image(0,0,'px_wave_glint').setScale(ART_S).setVisible(false).setDepth(-4.9));
     } else {
-        for(let i=0; i<3000; i++) tilePool.push(this.add.sprite(0,0,texOr(this,'px_tile_grass1','grass1')).setVisible(false).setOrigin(0.5, 0));
+        for(let i=0; i<3000; i++) tilePool.push(this.add.sprite(0,0,texOr(this,'px_tile_grass1','grass1')).setScale(hasPx(this,'px_tile_grass1') ? ART_S : 1).setVisible(false).setOrigin(0.5, 0));
         for(let i=0; i<3000; i++) fogPool.push(this.add.sprite(0,0,'fog').setVisible(false).setOrigin(0.5, 0.5));
     }
     for(let i=0; i<150; i++) signPool.push(this.add.text(0,0,'💰', {fontSize:'16px'}).setVisible(false).setOrigin(0.5));
@@ -1360,8 +1373,8 @@ function create() {
         nightOverlay.fillAlpha = overlayAlpha;
         // Sync body + html + canvas background so everything outside canvas matches
         let bgColor = isNightTime
-            ? (overlayAlpha >= 0.7 ? '#03153a' : '#062a5c')
-            : '#0652dd';
+            ? (overlayAlpha >= 0.7 ? '#081f27' : '#0e3643')
+            : '#1b687c';
         document.body.style.backgroundColor = bgColor;
         document.documentElement.style.backgroundColor = bgColor;
         let canvasEl = document.querySelector('canvas');
@@ -1632,7 +1645,7 @@ function create() {
         for (let pool of pools) {
             let hit, img = pool.graphics && pool.graphics.pxImg;
             if (img && img.visible) { // 像素圖池：用縮放後、錨在磚底角的菱形範圍判定
-                let s = img.scaleX, cy = img.y - halfHeight * s;
+                let s = img.scaleX / ART_S, cy = img.y - halfHeight * s;
                 hit = Math.abs(p.worldX - img.x) / (halfWidth * s) + Math.abs(p.worldY - cy) / (halfHeight * s) <= 1;
                 let key = img.texture && img.texture.key;
                 if (key && key !== '__MISSING' && selfRef.textures.exists(key)) { // 像素精準：轉成貼圖本地座標檢查 alpha
@@ -1773,7 +1786,7 @@ function create() {
         if (usePx && state !== 'building' && state !== 'ready') {
             if (!graphics.pxImg) graphics.pxImg = selfRef.add.image(sx, sy + 16, pxKey).setDepth(graphics.depth);
             // 換貼圖時一併重設 origin 與縮放：origin 在磚底角，縮放後仍錨在同一點
-            graphics.pxImg.setTexture(pxKey).setOrigin(0.5, PX_CORNER_Y[pxKey] / graphics.pxImg.height).setScale(PX_POOL_SCALE[pxLv]).setPosition(sx, sy + 16).setDepth(graphics.depth).setVisible(true);
+            graphics.pxImg.setTexture(pxKey).setOrigin(0.5, PX_CORNER_Y[pxKey] / graphics.pxImg.height).setScale(PX_POOL_SCALE[pxLv] * ART_S).setPosition(sx, sy + 16).setDepth(graphics.depth).setVisible(true);
             return;
         }
         if (state === 'building' || state === 'ready') {
@@ -1822,7 +1835,7 @@ function create() {
         let npcKey = 'px_npc_' + n.t, hasImg = hasPx(selfRef, npcKey);
         let footY = hasImg ? 16 : -20;
         let obj = hasImg
-            ? selfRef.add.image(sx, sy + footY, npcKey).setOrigin(0.5, 1).setDepth(gx+gy+0.1)
+            ? selfRef.add.image(sx, sy + footY, npcKey).setOrigin(0.5, 1).setScale(ART_S).setDepth(gx+gy+0.1)
             : selfRef.add.text(sx, sy + footY, n.e, { fontSize: '24px' }).setOrigin(0.5).setDepth(gx+gy+0.1);
         townNpcs.push({ obj: obj, gx: gx, gy: gy, type: n.t, footY: footY });
     });
@@ -1876,7 +1889,7 @@ function create() {
         
         let yokaiTex = texOr(selfRef, 'px_' + dbEntry.key, dbEntry.key);
         let yokai = selfRef.add.sprite(startSx, startSy - 5, yokaiTex).setOrigin(0.5, 1).setDepth(startTile.x+startTile.y+0.1); 
-        if (yokaiTex !== dbEntry.key) yokai.setScale(0.8);
+        if (yokaiTex !== dbEntry.key) yokai.setScale(ART_S); else yokai.setScale(0.8); // px 貼圖為 2x；程序貼圖維持舊縮放
 
         if (dbEntry.id === 3) yokai.setAlpha(0.7);
 
@@ -2094,7 +2107,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.png?v=1.0.51" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.52" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
@@ -2223,14 +2236,14 @@ function buildTerrainChunk(cx, cy) {
             }
             if ((st0 === -7 || st0 === -8) && hash2(x, y, terrainSN + 1001) < 0.02) glint.push(x, y);
             let n = tileDrawList(x, y, _tDl);
-            if (n === 1 && _tDl[0] < 16) continue; // 純深海：背景色塊已涵蓋
+            if (n === 1 && _tDl[0] < 4) continue; // 純深海：背景色塊已涵蓋
             let sx = offsetX + (x - y) * halfWidth, sy = offsetY + (x + y) * halfHeight, tint = -1;
             for (let i = 0; i < n; i++) {
                 let f = _tDl[i];
-                if (!bl) bl = selfRef.add.blitter(0, 0, 'px_terrain').setDepth(-5);
+                if (!bl) bl = selfRef.add.blitter(0, 0, 'px_terrain').setScale(1 / ART_RES).setDepth(-5); // 圖集為 2x 解析度，Blitter 整體縮放；bob 座標需乘 ART_RES
                 // 注意：Canvas 渲染器不支援 Bob 色調（setTint 僅 WebGL 有效）；Canvas 下草地/岩石不上色，屬可接受的退化
-                let bob = bl.create(sx - 32, sy, f);
-                if ((f >= 48 && f < 80) || (f >= 112 && f < 144)) { // 草地/岩石：低頻色調
+                let bob = bl.create((sx - 32) * ART_RES, sy * ART_RES, f); // 縮放後幀左上角落在世界 (sx-32, sy)
+                if ((f >= 12 && f < 20) || (f >= 84 && f < 148)) { // 草地/岩石：低頻色調
                     if (tint < 0) tint = grassTint(x, y);
                     if (bob.setTint) bob.setTint(tint);
                 }
@@ -2415,9 +2428,9 @@ function update(time) {
 
     let vr = { x: cX, y: cY, w: cW, h: cH };
     let mk = {
-        mt: () => selfRef.add.image(0, 0, 'px_mt_r1').setVisible(false),
-        cascade: () => selfRef.add.image(0, 0, 'px_wf_cascade').setVisible(false).setOrigin(0.5, 1),
-        tile: () => selfRef.add.sprite(0, 0, texOr(selfRef, 'px_tile_grass1', 'grass1')).setVisible(false).setOrigin(0.5, 0),
+        mt: () => selfRef.add.image(0, 0, 'px_mt_r1').setScale(ART_S).setVisible(false),
+        cascade: () => selfRef.add.image(0, 0, 'px_wf_cascade').setScale(ART_S).setVisible(false).setOrigin(0.5, 0.97),
+        tile: () => selfRef.add.sprite(0, 0, texOr(selfRef, 'px_tile_grass1', 'grass1')).setScale(hasPx(selfRef, 'px_tile_grass1') ? ART_S : 1).setVisible(false).setOrigin(0.5, 0),
         fog: () => selfRef.add.sprite(0, 0, 'fog').setVisible(false).setOrigin(0.5, 0.5),
         sign: () => selfRef.add.text(0, 0, '💰', { fontSize: '16px' }).setVisible(false).setOrigin(0.5),
         village: () => selfRef.add.text(0, 0, '🏯', { fontSize: '32px' }).setVisible(false).setOrigin(0.5),
@@ -2470,12 +2483,13 @@ function update(time) {
                     if (tile.status === -8) { spr.setTexture(texOr(selfRef,'px_tile_shallow','shallow')).setOrigin(0.5, 0); } // 淺海
                     else if (tile.status === -6) spr.setTexture(texOr(selfRef,'px_tile_sand','sand')).setOrigin(0.5, 0);   // 沙灘
                     else if (tile.status === -2) {
-                        if (hasPx(selfRef, 'px_tile_mountain')) spr.setTexture('px_tile_mountain').setOrigin(0.5, PX_CORNER_Y.px_tile_mountain / 90).setPosition(sx, sy + 16);
+                        if (hasPx(selfRef, 'px_tile_mountain')) spr.setTexture('px_tile_mountain').setOrigin(0.5, PX_CORNER_Y.px_tile_mountain / 93).setPosition(sx, sy + 16);
                         else spr.setTexture('mountain').setOrigin(0.5, 0.9);
                     }
                     else if (tile.status === -3) spr.setTexture(texOr(selfRef,'px_tile_river','river')).setOrigin(0.5, 0);
                     else if (tile.status === -4) spr.setTexture(texOr(selfRef,'px_tile_waterfall','waterfall')).setOrigin(0.5, 0);
                     else spr.setTexture((x+y)%2===0 ? texOr(selfRef,'px_tile_grass1','grass1') : texOr(selfRef,'px_tile_grass2','grass2')).setOrigin(0.5, 0);
+                    spr.setScale(hasPx(selfRef, 'px_tile_grass1') && spr.texture.key.indexOf('px_') === 0 ? ART_S : 1); // 只有 px 貼圖是 2x；程序貼圖維持原尺寸
                 }
             }
 

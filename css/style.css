@@ -1,32 +1,25 @@
 /* ═══════════════════════════════════════════════════════════
-   Onsen Valley — 像素溫泉 UI
-   深藍底 (#151a33)、木牌/漆牌按鈕、金 (#f6c453) / 朱紅 (#d8432e) 點綴
-   像素斜面一律用疊 box-shadow（無模糊、圓角 ≤ 2px）
+   Onsen Valley — 手繪溫泉 UI
+   深漆木底、木牌/漆牌按鈕（圓角 + 柔和漸層與陰影）、金 (#f6c453) / 朱紅 (#d8432e) 點綴
    字型只用系統字型
    ═══════════════════════════════════════════════════════════ */
 :root {
-    --navy: #151a33; --navy2: #232b57; --navy-dk: #0b0e1f;
+    --navy: #3b2414; --navy2: #5a3a22; --navy-dk: #24150b;
     --gold: #f6c453; --gold-dk: #8a6a1f;
     --verm: #d8432e; --verm-dk: #7d1f14;
     --wood: #8a5a2b; --wood-dk: #2a1a10;
-    --teal: #1f8f86; --cream: #f4ecd8; --dim: #9aa3c7;
+    --teal: #1f8f86; --cream: #f4ecd8; --dim: #c9b79a;
     --ui-font: "Noto Sans TC","PingFang TC","Microsoft JhengHei","Hiragino Sans","Yu Gothic","Malgun Gothic",system-ui,sans-serif;
-    --icon: 32px;       /* 16px 圖示 2x */
+    --icon: 32px;       /* 64px 圖示縮小顯示 */
     --col-top: 108px;   /* 左右按鈕欄的起點（要在資源/時間牌子下方） */
 }
 html, body {
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #0652dd;
+    background-color: #1b687c;
     font-family: var(--ui-font);
     touch-action: none;
-}
-/* 所有像素圖一律不平滑 */
-img, canvas, .hicon, .card-img {
-    image-rendering: -moz-crisp-edges;
-    image-rendering: crisp-edges;
-    image-rendering: pixelated;
 }
 /* Phaser parent — fixed, fills full viewport, gives RESIZE mode a concrete pixel size */
 #game-wrap {
@@ -79,7 +72,7 @@ canvas {
     color: #fff;
     font-size: clamp(14px, 2.5vw, 20px);
     font-weight: bold;
-    text-shadow: 2px 2px 0 #2a1a10;
+    text-shadow: 0 2px 4px rgba(42,26,16,.8);
     letter-spacing: 0.08em;
     animation: loading-pulse 0.9s ease-in-out infinite alternate;
 }
@@ -88,19 +81,21 @@ canvas {
     to   { opacity: 0.4; }
 }
 
-/* 進度條（像素風：深色框 + 金色分段填充） */
+/* 進度條（深色圓角槽 + 金色漸層填充） */
 #loading-bar-wrap {
     width: clamp(160px, 40vw, 320px);
     height: 14px;
     background: var(--navy-dk);
-    box-shadow: 0 0 0 2px var(--wood-dk), 0 0 0 4px var(--gold);
+    border-radius: 7px;
+    box-shadow: 0 0 0 1px rgba(246,196,83,.7), 0 2px 6px rgba(0,0,0,.35);
     overflow: hidden;
 }
 #loading-bar-fill {
     height: 100%;
     width: 0%;
-    background: repeating-linear-gradient(90deg, var(--gold) 0 8px, #c8922a 8px 10px);
-    transition: width 0.3s steps(8);
+    background: linear-gradient(#ffd97a, #c8922a);
+    border-radius: 7px;
+    transition: width 0.3s ease;
 }
 
 /* 舊的點擊按鈕保留但隱藏（邏輯改為自動進入） */
@@ -121,21 +116,21 @@ canvas {
     font-family: var(--ui-font);
 }
 
-/* HUD 圖示：16px 原圖放大 2x（手機 1.5x） */
+/* HUD 圖示：64px 手繪圖縮小為 32px（手機 24px） */
 .hicon { width: var(--icon); height: var(--icon); flex: none; display: block; }
 .hicon-emoji { width: var(--icon); height: var(--icon); flex: none; display: block; font-size: calc(var(--icon) * .75); line-height: var(--icon); text-align: center; }
 
-/* 牌子（資源 / 時間 / 等級 / 儲存提示）：深藍底 + 金色內框 + 黑色外框 */
+/* 牌子（資源 / 時間 / 等級 / 儲存提示）：深漆木漸層 + 金色細內線 + 柔和陰影 */
 .plaque {
     display: flex; align-items: center; gap: 8px;
-    background: var(--navy);
+    background: linear-gradient(#5a3a22, #3b2414);
     color: var(--cream);
     font-weight: bold;
     font-size: 16px;
     padding: 4px 12px 4px 8px;
-    border-radius: 2px;
-    box-shadow: 0 0 0 2px var(--navy-dk), inset 0 0 0 2px var(--gold-dk), inset 0 -3px 0 rgba(0,0,0,.35), 2px 4px 0 2px rgba(0,0,0,.35);
-    text-shadow: 2px 2px 0 rgba(0,0,0,.8);
+    border-radius: 10px;
+    box-shadow: inset 0 0 0 1px rgba(246,196,83,.55), inset 0 1px 0 rgba(255,255,255,.12), 0 3px 8px rgba(0,0,0,.35);
+    text-shadow: 0 1px 2px rgba(0,0,0,.7);
     white-space: nowrap;
 }
 
@@ -175,24 +170,24 @@ canvas {
     font-family: var(--ui-font);
     font-weight: bold;
     border: none;
-    border-radius: 2px;
+    border-radius: 10px;
     padding: 6px 14px 6px 10px;
     cursor: pointer;
     color: var(--cream);
-    background: var(--bg);
-    text-shadow: 2px 2px 0 rgba(26,15,8,.85);
-    /* 外框 2px 深色 + 下緣厚度 + 內側上亮/下暗斜面 */
-    box-shadow: 0 0 0 2px var(--wood-dk), 0 4px 0 2px var(--wood-dk), inset 0 -3px 0 rgba(0,0,0,.35), inset 0 2px 0 rgba(255,255,255,.18);
+    background: linear-gradient(rgba(255,255,255,.16), rgba(0,0,0,.18)), var(--bg);
+    text-shadow: 0 1px 2px rgba(26,15,8,.8);
+    /* 柔和漸層 + 上緣高光 + 淡金細線 + 軟陰影 */
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.35), inset 0 0 0 1px rgba(246,196,83,.35), 0 3px 7px rgba(0,0,0,.35);
     margin-bottom: 4px;
     white-space: nowrap;
     -webkit-tap-highlight-color: transparent;
 }
 .hbtn:hover  { filter: brightness(1.12); }
-/* 按下：往下 2px、下緣厚度與下斜面消失 */
+/* 按下：往下 1px、陰影收小 */
 .hbtn:active {
-    transform: translateY(2px);
+    transform: translateY(1px);
     filter: brightness(.95);
-    box-shadow: 0 0 0 2px var(--wood-dk), 0 2px 0 2px var(--wood-dk), inset 0 2px 0 rgba(255,255,255,.12);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 0 0 1px rgba(246,196,83,.3), 0 1px 3px rgba(0,0,0,.35);
 }
 .hbtn:disabled { opacity: 0.5; cursor: default; filter: grayscale(.4); transform: none; }
 .hbtn .hlabel { line-height: 1.1; }
@@ -209,8 +204,7 @@ canvas {
 .hbtn-indigo { --bg: #3558a8; }
 .hbtn-red    { --bg: var(--verm); }
 .hbtn-pink   { --bg: #c2417a; min-height: 0; padding: 3px 8px; font-size: 13px; margin: 0 0 4px; }
-.hbtn-gold   { --bg: #c8922a; color: #2a1a10; text-shadow: 1px 1px 0 rgba(255,236,170,.6); box-shadow: 0 0 0 2px var(--wood-dk), 0 4px 0 2px var(--wood-dk), inset 0 -3px 0 rgba(0,0,0,.3), inset 0 2px 0 rgba(255,255,255,.35); }
-.hbtn-gold:active { box-shadow: 0 0 0 2px var(--wood-dk), 0 2px 0 2px var(--wood-dk), inset 0 2px 0 rgba(255,255,255,.25); }
+.hbtn-gold   { --bg: #c8922a; color: #2a1a10; text-shadow: 0 1px 0 rgba(255,236,170,.6); }
 
 /* ══ 全屏 Modal 通用 ══════════════════════════════════════════════ */
 .modal-overlay {
@@ -224,32 +218,33 @@ canvas {
     pointer-events: all;
     font-family: var(--ui-font);
 }
-/* 漆框面板：深藍底 + 金色雙框；標題是朱紅色橫幅 */
+/* 漆框面板：深漆木底 + 金色細線；標題是朱紅色橫幅 */
 .modal-panel {
-    background: var(--navy);
-    border: none;
-    border-radius: 2px;
+    background: linear-gradient(#4a2f1b, #3b2414);
+    border: 1px solid rgba(246,196,83,.6);
+    border-radius: 14px;
+    overflow: hidden;
     padding: 0 20px 20px;
     max-width: 520px;
     width: 92vw;
     box-sizing: border-box;
     color: var(--cream);
     text-align: center;
-    box-shadow: 0 0 0 3px var(--wood-dk), 0 0 0 6px var(--gold), 0 0 0 9px var(--wood-dk), 0 12px 0 9px rgba(0,0,0,.4);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.08), 0 10px 30px rgba(0,0,0,.5);
 }
 .modal-panel h2 {
     margin: 0 -20px 16px;
     padding: 12px 10px 10px;
     font-size: 22px;
     color: var(--gold);
-    background: var(--verm);
-    border-bottom: 3px solid var(--wood-dk);
-    box-shadow: inset 0 2px 0 rgba(255,255,255,.25), inset 0 -4px 0 rgba(0,0,0,.25);
-    text-shadow: 2px 2px 0 #1a0f08;
+    background: linear-gradient(#e0553f, #b53420);
+    border-bottom: 1px solid rgba(246,196,83,.6);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 2px 6px rgba(0,0,0,.3);
+    text-shadow: 0 1px 3px rgba(26,15,8,.8);
 }
 
 /* ── 每日登入 ─────────────────────────────────────── */
-.login-streak-line { font-size: 15px; font-weight: bold; color: var(--gold); margin-bottom: 12px; text-shadow: 1px 1px 0 #000; }
+.login-streak-line { font-size: 15px; font-weight: bold; color: var(--gold); margin-bottom: 12px; text-shadow: 0 1px 2px #000; }
 #login-day-grid {
     display: grid;
     grid-template-columns: repeat(7, 1fr);
@@ -258,13 +253,13 @@ canvas {
 }
 .login-day-box {
     background: var(--navy2);
-    border-radius: 2px;
+    border-radius: 8px;
     padding: 6px 2px;
-    box-shadow: 0 0 0 2px var(--navy-dk), inset 0 0 0 2px #3a4378;
+    box-shadow: inset 0 0 0 1px rgba(246,196,83,.25), 0 2px 4px rgba(0,0,0,.3);
     font-size: 12px;
 }
-.login-day-box.today  { background: #3a2f10; box-shadow: 0 0 0 2px var(--navy-dk), inset 0 0 0 2px var(--gold); }
-.login-day-box.claimed{ background: #12301f; box-shadow: 0 0 0 2px var(--navy-dk), inset 0 0 0 2px #2f8f4e; opacity: 0.8; }
+.login-day-box.today  { background: #5a4415; box-shadow: inset 0 0 0 2px var(--gold), 0 2px 6px rgba(0,0,0,.35); }
+.login-day-box.claimed{ background: #1d3a26; box-shadow: inset 0 0 0 2px #2f8f4e, 0 2px 4px rgba(0,0,0,.3); opacity: 0.8; }
 .login-day-num  { font-size: 11px; color: var(--dim); }
 .login-day-icon { font-size: 20px; margin: 2px 0; }
 .login-day-lbl  { font-size: 11px; color: var(--cream); }
@@ -289,20 +284,20 @@ canvas {
 .gacha-card {
     width: 78px;
     background: var(--navy2);
-    border-radius: 2px;
+    border-radius: 10px;
     padding: 10px 4px 6px;
-    /* R：單層藍框 */
-    box-shadow: 0 0 0 2px var(--navy-dk), 0 0 0 4px #4a90d9, 0 0 0 6px var(--navy-dk);
+    /* R：藍色細框 */
+    box-shadow: inset 0 0 0 2px #4a90d9, 0 3px 8px rgba(0,0,0,.4);
     animation: card-pop 0.35s cubic-bezier(.34,1.56,.64,1) both;
     position: relative;
     margin: 4px;
 }
-/* SR：紫色雙框 */
-.gacha-card.sr  { background: #1d1850; box-shadow: 0 0 0 2px var(--navy-dk), 0 0 0 4px #a29bfe, 0 0 0 6px var(--navy-dk), 0 0 0 8px #6c5ce7, 0 0 0 10px var(--navy-dk); margin: 6px; }
-/* SSR：金色雙框 + 斜紋閃光底 */
+/* SR：紫色框 + 微光 */
+.gacha-card.sr  { background: #2e2160; box-shadow: inset 0 0 0 2px #a29bfe, 0 0 10px rgba(108,92,231,.6), 0 3px 8px rgba(0,0,0,.4); margin: 6px; }
+/* SSR：金框 + 金色光暈 + 斜紋閃光底 */
 .gacha-card.ssr {
     background: #2a2108 repeating-linear-gradient(45deg, rgba(246,196,83,.16) 0 4px, transparent 4px 8px);
-    box-shadow: 0 0 0 2px var(--navy-dk), 0 0 0 4px var(--gold), 0 0 0 6px var(--navy-dk), 0 0 0 8px #fff2b0, 0 0 0 10px var(--navy-dk);
+    box-shadow: inset 0 0 0 2px var(--gold), 0 0 14px rgba(246,196,83,.7), 0 3px 8px rgba(0,0,0,.4);
     margin: 6px;
 }
 .gacha-card .card-img { width: 96px; max-width: 100%; height: 96px; object-fit: contain; display: block; margin: 0 auto; }
@@ -313,7 +308,7 @@ canvas {
 .gacha-card .card-rarity.ssr { color: var(--gold); }
 .gacha-card .card-rarity.sr  { color: #b7a8ff; }
 .gacha-card .card-rarity.r   { color: #74b9ff; }
-.card-new { position: absolute; top: -9px; right: -9px; background: var(--verm); color: #fff; font-size: 11px; padding: 2px 5px; border-radius: 0; font-weight: bold; box-shadow: 0 0 0 2px var(--wood-dk); text-shadow: 1px 1px 0 #000; }
+.card-new { position: absolute; top: -9px; right: -9px; background: var(--verm); color: #fff; font-size: 11px; padding: 2px 6px; border-radius: 8px; font-weight: bold; box-shadow: 0 2px 4px rgba(0,0,0,.4); text-shadow: 0 1px 2px #000; }
 @keyframes card-pop {
     from { transform: scale(0.3) rotateY(80deg); opacity: 0; }
     to   { transform: scale(1)   rotateY(0deg);  opacity: 1; }
@@ -346,10 +341,9 @@ canvas {
     text-align: center;
 }
 #hud-lvl-txt { font-size: 16px; color: #55efc4; line-height: 1.1; }
-/* 像素經驗條：深色槽 + 金色填充 + 分段線 */
-#hud-exp { position: relative; height: 12px; background: var(--navy-dk); box-shadow: 0 0 0 2px var(--wood-dk); overflow: hidden; }
-#hud-exp-fill { display: block; height: 100%; width: 0%; background: linear-gradient(var(--gold) 0 60%, #c8922a 60%); transition: width .3s steps(6); }
-#hud-exp::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 9px, rgba(11,14,31,.55) 9px 11px); }
+/* 經驗條：深色圓角槽 + 金色漸層填充 */
+#hud-exp { position: relative; height: 12px; background: var(--navy-dk); border-radius: 6px; box-shadow: inset 0 1px 3px rgba(0,0,0,.6), 0 0 0 1px rgba(246,196,83,.35); overflow: hidden; }
+#hud-exp-fill { display: block; height: 100%; width: 0%; background: linear-gradient(#ffd97a, #c8922a); border-radius: 6px; transition: width .3s ease; }
 #hud-exp-txt { font-size: 12px; color: var(--dim); line-height: 1.1; }
 
 /* 時間：右上 */
@@ -375,10 +369,10 @@ canvas {
     line-height: 1.25;
     background: #efdfb4;
     padding: 6px 10px 6px 8px;
-    border-radius: 2px;
-    border-top: 4px solid var(--wood);
-    border-bottom: 4px solid var(--wood);
-    box-shadow: 0 0 0 2px var(--wood-dk), inset 0 0 0 2px #c9a86a, 2px 4px 0 2px rgba(0,0,0,.3);
+    border-radius: 10px;
+    border-top: 3px solid var(--wood);
+    border-bottom: 3px solid var(--wood);
+    box-shadow: inset 0 0 0 1px #c9a86a, 0 3px 8px rgba(0,0,0,.35);
     pointer-events: none;
     max-width: 190px;
     box-sizing: border-box;
@@ -394,8 +388,9 @@ canvas {
     font-size: 12px;
     font-weight: bold;
     padding: 4px 8px;
-    border-radius: 2px;
-    box-shadow: 0 0 0 2px var(--navy-dk), inset 0 0 0 2px var(--gold-dk);
+    border-radius: 8px;
+    background: linear-gradient(#5a3a22, #3b2414);
+    box-shadow: inset 0 0 0 1px rgba(246,196,83,.55), 0 2px 6px rgba(0,0,0,.35);
     pointer-events: none;
 }
 
