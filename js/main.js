@@ -879,6 +879,7 @@ function create() {
             userSettings.lang = currentLang;
             saveSettings();
             updateUI();
+            pools.forEach(pl => { if (pl.lvlText) pl.lvlText.setText(t('poolLv', pl.level)); });
             updateHTMLLang();
             syncRealTime();
             c.needsRender = true; // 面板文字也換成新語言
@@ -1291,7 +1292,7 @@ function create() {
             }
             questStats.decorCount++; clearSpawnFailCache();
             selfRef.checkQuests();
-        } else { activeShopItem = null; hShow('hud-cancel', false); showFloatingText(p.worldX, p.worldY, t('toastNoFunds'), '#ff7675'); }
+        } else { activeShopItem = null; hShow('hud-cancel', false); refreshBuildBtn(); showFloatingText(p.worldX, p.worldY, t('toastNoFunds'), '#ff7675'); }
     }
 
     this.input.on('pointerdown', (p) => {
@@ -1312,7 +1313,7 @@ function create() {
         if (gx >= 0 && gx < gridSize && gy >= 0 && gy < gridSize) { cursor.setVisible(true); cursor.setPosition(offsetX + (gx-gy)*halfWidth, offsetY + (gx+gy)*halfHeight - 16); } else { cursor.setVisible(false); }
 
         if (panelPointers.has(p.id)) { if (p.isDown) { lastPanX = -1; lastPanY = -1; return; } panelPointers.delete(p.id); } // 面板手勢：不拖曳地圖
-        if (selfRef.input.pointer1.isDown && selfRef.input.pointer2.isDown) {
+        if (selfRef.input.pointer1.isDown && selfRef.input.pointer2.isDown && !panelPointers.has(selfRef.input.pointer1.id) && !panelPointers.has(selfRef.input.pointer2.id)) {
             let dist = Phaser.Math.Distance.Between(selfRef.input.pointer1.x, selfRef.input.pointer1.y, selfRef.input.pointer2.x, selfRef.input.pointer2.y);
             if (pinchStartDist === -1) { pinchStartDist = dist; initialZoom = selfRef.cameras.main.zoom; } 
             else { let scale = dist / pinchStartDist; selfRef.cameras.main.setZoom(Phaser.Math.Clamp(initialZoom * scale, 0.5, 3.0)); }
@@ -1359,6 +1360,15 @@ function create() {
             if (img && img.visible) { // 像素圖池：用縮放後、錨在磚底角的菱形範圍判定
                 let s = img.scaleX, cy = img.y - halfHeight * s;
                 hit = Math.abs(p.worldX - img.x) / (halfWidth * s) + Math.abs(p.worldY - cy) / (halfHeight * s) <= 1;
+                let key = img.texture && img.texture.key;
+                if (key && key !== '__MISSING' && selfRef.textures.exists(key)) { // 像素精準：轉成貼圖本地座標檢查 alpha
+                    let lx = Math.floor((p.worldX - img.x) / img.scaleX + img.displayOriginX);
+                    let ly = Math.floor((p.worldY - img.y) / img.scaleY + img.displayOriginY);
+                    if (lx >= 0 && ly >= 0 && lx < img.width && ly < img.height) {
+                        let a = selfRef.textures.getPixelAlpha(lx, ly, key);
+                        hit = a !== null && a > 0;
+                    } else hit = false;
+                }
             } else {
                 let hitY = pool.state === 'ready' ? pool.screenY - 15 : pool.screenY + 16;
                 hit = Phaser.Math.Distance.Between(p.worldX, p.worldY, pool.screenX, hitY) < 35;
