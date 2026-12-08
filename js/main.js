@@ -725,7 +725,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.62`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.63`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -1034,6 +1034,8 @@ const PX_CORNER_Y = { px_pool_lv1:35, px_pool_lv2:47, px_pool_lv3:38, px_pool_lv
 // 溫泉池顯示縮放：貼圖本身已含等級大小差異，只需 1/ART_RES
 const PX_POOL_SCALE = { 1:1, 2:1, 3:1, 4:1, 5:1 };
 // --- [v1.0.62 施工鷹架 & 工人妖怪] ---
+// 工人站在工地圍籬外：相對 W 的水平／垂直偏移（左前/右前地面）
+const WORKER_OFF_X = 0.36, WORKER_OFF_Y = 0.34;
 function constructSiteWidth(level) {
     let k = 'px_pool_lv' + Math.min(5, Math.max(1, level || 1));
     let w = (selfRef && selfRef.textures.exists(k)) ? selfRef.textures.get(k).getSourceImage().width : 128;
@@ -1057,7 +1059,7 @@ function startConstructionFx(pool) {
         let W = constructSiteWidth(pool.level), cx = pool.screenX, cy = pool.screenY + 16;
         let fx = pool.workers = { objs: [], tweens: [], timers: [], strikes: 0 };
         [['px_worker_tanuki', -1, 0], ['px_worker_kappa', 1, 1]].forEach(([key, side, idx]) => {
-            let w = selfRef.add.image(cx + side * W * 0.18, cy + W * 0.14, key).setOrigin(0.5, 1).setScale(ART_S * 0.6).setDepth(pool.depthLevel + 0.15);
+            let w = selfRef.add.image(cx + side * W * WORKER_OFF_X, cy + W * WORKER_OFF_Y, key).setOrigin(0.5, 1).setScale(ART_S * 0.6).setDepth(pool.depthLevel + 0.15);
             let baseY = w.y;
             fx.objs.push(w);
             fx.tweens.push(selfRef.tweens.add({ targets: w, y: baseY - 2, duration: 175, yoyo: true, repeat: -1, delay: idx * 90 }));
@@ -1169,9 +1171,9 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.62'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.63'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.62', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.63', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -2744,7 +2746,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.62" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.63" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
