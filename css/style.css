@@ -137,7 +137,7 @@ canvas {
 /* 左側導覽按鈕群（含任務 + 遠征）；空間不夠時自動排成第二欄 */
 #html-ui-left {
     position: absolute;
-    top: var(--col-top); left: 12px;
+    top: calc(var(--col-top) + env(safe-area-inset-top, 0px)); left: max(12px, env(safe-area-inset-left, 0px));
     display: flex;
     flex-flow: column wrap;
     align-content: flex-start;
@@ -149,7 +149,7 @@ canvas {
 /* 右側導覽按鈕群 */
 #html-ui-right {
     position: absolute;
-    top: var(--col-top); right: 12px;
+    top: calc(var(--col-top) + env(safe-area-inset-top, 0px)); right: max(12px, env(safe-area-inset-right, 0px));
     display: flex;
     flex-flow: column wrap;
     align-content: flex-end;
@@ -349,12 +349,11 @@ canvas {
 /* 時間：右上 */
 #hud-time-wrap {
     position: fixed;
-    top: 10px; right: 10px;
-    display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+    top: 10px; right: max(10px, env(safe-area-inset-right, 0px));
+    display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
     pointer-events: all;
 }
 #hud-time { min-height: 40px; box-sizing: border-box; pointer-events: none; font-size: 18px; }
-#hbtn-time { min-height: 36px; font-size: 14px; padding: 4px 12px; }
 
 /* 任務（卷軸紙）+ 遠征：在左側按鈕欄內 */
 #hud-bl {
@@ -362,22 +361,32 @@ canvas {
     pointer-events: all;
 }
 #hud-quest {
-    display: flex; align-items: center; gap: 8px;
+    display: flex; align-items: center; gap: 5px;
     color: #3b2a14;
-    font-size: 14px;
+    font-size: 11.5px;
     font-weight: bold;
     line-height: 1.25;
     background: #efdfb4;
-    padding: 6px 10px 6px 8px;
-    border-radius: 10px;
-    border-top: 3px solid var(--wood);
-    border-bottom: 3px solid var(--wood);
-    box-shadow: inset 0 0 0 1px #c9a86a, 0 3px 8px rgba(0,0,0,.35);
-    pointer-events: none;
-    max-width: 190px;
+    padding: 4px 8px 4px 6px;
+    border-radius: 12px;
+    border-top: 2px solid var(--wood);
+    border-bottom: 2px solid var(--wood);
+    box-shadow: inset 0 0 0 1px #c9a86a, 0 2px 6px rgba(0,0,0,.35);
+    pointer-events: all;
+    cursor: pointer;
+    max-width: 170px;
     box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+    align-self: flex-start;
 }
-#hud-quest .hlabel { white-space: normal; overflow-wrap: anywhere; }
+#hud-quest .hicon, #hud-quest .hicon-emoji { --icon: 22px; }
+#hud-quest .hlabel {
+    white-space: normal; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+/* 收合：只剩 📜 圖示 */
+#hud-quest.collapsed { padding: 4px; border-radius: 50%; }
+#hud-quest.collapsed .hlabel { display: none !important; }
 
 /* 存檔提示：右下 */
 #hud-save {
@@ -411,23 +420,94 @@ canvas {
 #hud-move .hbtn { min-width: 64px; justify-content: center; font-size: 22px; }
 #hud-move .hbtn .hlabel { display: inline !important; }
 
+/* ── 圓形圖示按鈕（動物森友會風）：奶油圓 + 淺棕邊 + 下方小標籤 ───────── */
+.hbtn.rbtn {
+    --ring: #b08a5a; --circle: 54px;
+    position: relative;
+    display: grid; grid-template-rows: var(--circle) auto; justify-items: center; align-items: center;
+    width: 66px; min-height: 0; padding: 0; margin: 0 0 2px; gap: 1px;
+    background: none; box-shadow: none; border-radius: 0;
+    color: #4a2f1a; text-shadow: none; font-size: 11px;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation;
+}
+.hbtn.rbtn::before {
+    content: ''; grid-row: 1; grid-column: 1;
+    width: var(--circle); height: var(--circle); box-sizing: border-box; border-radius: 50%;
+    background: radial-gradient(circle at 35% 28%, #fffaf0, #fff6e0 55%, #f1e1bd);
+    border: 3px solid var(--ring);
+    box-shadow: inset 0 0 0 2px rgba(255,255,255,.7), 0 3px 6px rgba(0,0,0,.35);
+    transition: transform .08s;
+}
+.hbtn.rbtn > .hicon, .hbtn.rbtn > .hicon-emoji, .hbtn.rbtn > .hemo { grid-row: 1; grid-column: 1; z-index: 1; --icon: 32px; }
+.hbtn.rbtn > .hemo { display: none; font-size: 26px; line-height: 1; }
+.hbtn.rbtn.noicon > .hemo { display: block; }
+.hbtn.rbtn.noimg > .hemo { display: none; }
+.hbtn.rbtn .hlabel, .hbtn.rbtn.noicon .hlabel {
+    grid-row: 2; display: block !important; max-width: 64px; box-sizing: border-box;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center;
+    font-size: 11px; font-weight: 800; line-height: 1.2; color: #4a2f1a;
+    text-shadow: 0 0 3px #fff6e0, 0 0 3px #fff6e0, 0 1px 0 #fff6e0, 0 -1px 0 #fff6e0, 1px 0 0 #fff6e0, -1px 0 0 #fff6e0;
+}
+.hbtn.rbtn:hover { filter: none; }
+.hbtn.rbtn:hover::before { filter: brightness(1.05); }
+.hbtn.rbtn:active { transform: none; filter: none; box-shadow: none; }
+.hbtn.rbtn:active::before { transform: translateY(1px) scale(.96); }
+/* 狀態色：細環 */
+.hbtn.rbtn.hbtn-green  { --ring: #2f8f4e; }
+.hbtn.rbtn.hbtn-red    { --ring: #d8432e; }
+.hbtn.rbtn.hbtn-purple { --ring: #8a5ec8; }
+.hbtn.rbtn.hbtn-gold   { --ring: #e0a62e; }
+.hbtn.rbtn.hbtn-orange { --ring: #d9822b; }
+.hbtn.rbtn.hbtn-night  { --ring: #3a4378; }
+.hbtn.rbtn.hbtn-night::before { background: radial-gradient(circle at 35% 28%, #e4e8ff, #c9d0f2 60%, #a9b2de); }
+.hbtn.rbtn.open::before { background: radial-gradient(circle at 35% 28%, #fff, #ffeab8 60%, #f3d28c); }
+#hbtn-time .hicon-emoji, #hbtn-time .hemo { display: none; }
+#hbtn-time.rbtn.noimg > .hemo { display: block; }
+
+/* 紅點 / 徽章：圓圈右上角（不被 overflow / border-radius 裁切） */
+.hbtn.rbtn .hbadge, .hbtn.rbtn .hbadge-dot {
+    position: absolute; top: 0; left: calc(50% + 12px); z-index: 2;
+    min-width: 12px; height: 12px; box-sizing: border-box; padding: 0 3px; border-radius: 7px;
+    background: #e53935; border: 2px solid #fff6e0; color: #fff; font: bold 9px/8px var(--ui-font); font-style: normal;
+    pointer-events: none;
+}
+
+/* ☰ 選單抽屜 */
+#hmenu-wrap { position: relative; }
+#hmenu-drawer {
+    position: absolute; top: 0; left: calc(100% + 4px); z-index: 5;
+    display: flex; flex-direction: column; gap: 2px; padding: 6px 4px 2px;
+    background: rgba(90,58,34,.82); border-radius: 18px;
+    box-shadow: inset 0 0 0 1px rgba(246,196,83,.55), 0 4px 10px rgba(0,0,0,.4);
+}
+#hmenu-drawer[style*="none"] { display: none !important; }
+#hmenu-drawer.up { top: auto; bottom: 0; }
+#hmenu-drawer .hbtn.rbtn .hlabel { text-shadow: 0 0 3px #fff6e0, 0 0 3px #fff6e0, 0 1px 0 #fff6e0, 0 -1px 0 #fff6e0, 1px 0 0 #fff6e0, -1px 0 0 #fff6e0; }
+
+/* 長按提示 */
+#htip {
+    position: fixed; z-index: 400; max-width: 70vw; pointer-events: none;
+    background: rgba(59,36,20,.94); color: #fff6e0; font: bold 13px/1.3 var(--ui-font);
+    padding: 5px 10px; border-radius: 8px; box-shadow: 0 3px 8px rgba(0,0,0,.4); word-break: break-word;
+}
+
 /* ── 手機 / 小螢幕 ─────────────────────────────────────── */
 @media (max-width: 480px), (max-height: 480px) {
     :root { --icon: 24px; --col-top: 84px; }  /* 圖示 1.5x */
     .plaque { font-size: 14px; padding: 2px 8px 2px 6px; gap: 6px; }
     #hud-res { top: 8px; left: 8px; gap: 6px; }
     #hud-score, #hud-gems { min-width: 78px; min-height: 32px; font-size: 15px; }
-    #hud-time-wrap { top: 8px; right: 8px; gap: 6px; }
+    #hud-time-wrap { top: 8px; right: max(8px, env(safe-area-inset-right, 0px)); gap: 2px; }
     #hud-time { min-height: 32px; font-size: 14px; }
-    #hbtn-time { min-height: 30px; font-size: 13px; padding: 2px 8px; }
     #hud-lvl { top: 8px; min-width: 0; width: 132px; max-width: 132px; padding: 3px 6px; }
     #hud-lvl-txt { font-size: 13px; }
     #hud-exp { height: 10px; }
     #hud-cancel { top: 70px; }
-    #html-ui-left { left: 8px; gap: 6px; }
-    #html-ui-right { right: 8px; gap: 6px; }
-    .hbtn { min-height: 36px; font-size: 13px; padding: 4px 8px 4px 6px; gap: 6px; }
-    #hud-quest { font-size: 12px; max-width: 150px; padding: 4px 8px 4px 6px; }
+    #html-ui-left { left: max(8px, env(safe-area-inset-left, 0px)); gap: 2px; }
+    #html-ui-right { right: max(8px, env(safe-area-inset-right, 0px)); gap: 2px; }
+    .hbtn:not(.rbtn) { min-height: 36px; font-size: 13px; padding: 4px 8px 4px 6px; gap: 6px; }
+    .hbtn.rbtn { --circle: 52px; width: 64px; }
+    .hbtn.rbtn > .hicon, .hbtn.rbtn > .hicon-emoji, .hbtn.rbtn > .hemo { --icon: 30px; }
     .modal-panel h2 { font-size: 18px; }
     .gacha-card { margin: 8px; }
 }
@@ -436,8 +516,8 @@ canvas {
 }
 /* 橫向手機（高度很矮）：導覽按鈕只留圖示，標籤隱藏（圖示載入失敗時仍會顯示） */
 @media (max-height: 420px) {
-    .hbtn.nav .hlabel { display: none; }
-    .hbtn.nav { padding: 4px 6px; }
+    .hbtn.rbtn { --circle: 46px; width: 60px; }
+    .hbtn.rbtn > .hicon, .hbtn.rbtn > .hicon-emoji, .hbtn.rbtn > .hemo { --icon: 28px; }
     #hud-exp-txt { display: none; }
     #hud-cancel { top: 54px; }
     .modal-panel { padding-bottom: 12px; }

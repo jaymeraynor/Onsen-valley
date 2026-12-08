@@ -684,6 +684,7 @@ function t(key, ...args) {
 function updateHTMLLang() {
     document.documentElement.lang = currentLang === 'zh' ? 'zh-Hant' : currentLang;
     refreshBuildBtn();
+    hText('hbtn-menu',     t('btnMenu'));
     hText('hbtn-settings', t('btnSettings'));
     hText('hbtn-dex',      t('btnDex'));
     hText('hbtn-shop',     t('btnShop'));
@@ -710,7 +711,7 @@ function refreshBuildBtn() {
     if (activeShopItem) { label = `🪑 ${activeShopItem.name[currentLang]}`; cls = 'hbtn-purple'; }
     else if (isBuildMode) { label = t('modeBuild'); cls = 'hbtn-green'; }
     else { label = t('modeDemolish'); cls = 'hbtn-red'; ico = 'demolish'; }
-    b.className = 'hbtn nav ' + cls + (b.classList.contains('noicon') ? ' noicon' : '');
+    b.className = 'hbtn nav rbtn ' + cls + (b.classList.contains('noicon') ? ' noicon' : '');
     setHicon('hbtn-build', ico);
     hText('hbtn-build', label);
     // v1.0.66：搬移鈕。教學進行中（tutorialStep < 5）整個隱藏；搬移模式中高亮
@@ -718,7 +719,7 @@ function refreshBuildBtn() {
     if (mv) {
         let tutorial = tutorialStep < 5;
         mv.style.display = tutorial ? 'none' : '';
-        mv.className = 'hbtn nav ' + (isMoveMode ? 'hbtn-gold' : 'hbtn-teal');
+        mv.className = 'hbtn nav rbtn ' + (isMoveMode ? 'hbtn-gold' : 'hbtn-teal');
         if (tutorial && isMoveMode && window.GameAPI) window.GameAPI.moveCancel(true);
     }
 }
@@ -730,12 +731,20 @@ const LEAD_EMOJI = /^(?:\p{Extended_Pictographic}|\p{Emoji_Presentation}|[\uFE0F
 function hText(id, txt) {
     let e = hEl(id); if (!e) return;
     let full = String(txt), l = e.querySelector('.hlabel') || e;
+    if (e.classList.contains('rbtn')) { // v1.0.67：圓形按鈕——開頭 emoji 放圓內（圖示缺失時才顯示），說明文字放下方
+        let m = full.match(LEAD_EMOJI), emo = m ? m[0].trim() : '', hemo = e.querySelector('.hemo');
+        if (!hemo && e.tagName === 'BUTTON') { hemo = document.createElement('span'); hemo.className = 'hemo'; e.insertBefore(hemo, l); }
+        if (hemo) hemo.textContent = emo;
+        l.textContent = full.replace(LEAD_EMOJI, '') || full;
+        if (e.tagName === 'BUTTON') e.title = full;
+        return;
+    }
     l.textContent = e.querySelector('img.hicon') && !e.classList.contains('noicon') ? full.replace(LEAD_EMOJI, '') : full;
     if (e.tagName === 'BUTTON') e.title = full; // 只剩圖示時（橫向手機）仍可看到提示
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.66`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.67`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -743,6 +752,79 @@ function setTimeIcon(manual) {
     let off = manual || !!img.getAttribute('data-failed');
     e.classList.toggle('noicon', off); img.style.display = off ? 'none' : '';
 }
+// ── v1.0.67：圓形按鈕 UI（選單抽屜 / 長按提示 / 任務收合）──────────────
+let questSigLast = null;
+function questSigCheck() { // 任務換了 → 自動展開（讓新手看到）；以 localStorage 記住已看過的任務，重新整理不會再彈開
+    if (!currentQuest) return;
+    let sig = (currentQuest.key || '') + '|' + currentQuest.type + '|' + currentQuest.target;
+    if (sig === questSigLast) return;
+    questSigLast = sig;
+    let seen = null; try { seen = localStorage.getItem('onsen_questSig'); localStorage.setItem('onsen_questSig', sig); } catch (e) {}
+    if (seen !== sig) setQuestCollapsed(false);
+}
+function setQuestCollapsed(c) {
+    let q = hEl('hud-quest'); if (q) q.classList.toggle('collapsed', !!c);
+    try { localStorage.setItem('onsen_questCollapsed', c ? '1' : '0'); } catch (e) {}
+}
+function setMenuOpen(open) {
+    let d = hEl('hmenu-drawer'), b = hEl('hbtn-menu'); if (!d || !b) return;
+    d.style.display = open ? '' : 'none';
+    if (open) { // 太靠下放不下就往上長
+        d.classList.remove('up');
+        let r = d.getBoundingClientRect(); if (r.bottom > window.innerHeight - 6) d.classList.add('up');
+    }
+    b.classList.toggle('open', open); b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    refreshMenuDot();
+}
+function refreshMenuDot() { // 抽屜內任何按鈕有徽章/紅點 → ☰ 在抽屜關著時顯示紅點
+    let d = hEl('hmenu-drawer'), b = hEl('hbtn-menu'); if (!d || !b) return;
+    let dot = b.querySelector('.hbadge-dot'), has = !!d.querySelector('.hbadge, .hbadge-dot, .badge, .has-badge') || !!d.querySelector('.rbtn.has-badge');
+    if (dot) dot.style.display = (has && d.style.display === 'none') ? '' : 'none';
+}
+(function initRoundUI() {
+    let ui = hEl('html-ui'); if (!ui) return;
+    try { if (localStorage.getItem('onsen_questCollapsed') === '1') { let q = hEl('hud-quest'); if (q) q.classList.add('collapsed'); } } catch (e) {}
+    let q = hEl('hud-quest');
+    if (q) {
+        q.addEventListener('click', () => setQuestCollapsed(!q.classList.contains('collapsed')));
+        q.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); q.click(); } });
+    }
+    let dr = hEl('hmenu-drawer');
+    if (dr) {
+        new MutationObserver(refreshMenuDot).observe(dr, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+        dr.addEventListener('click', () => setMenuOpen(false)); // 按下抽屜內任一鈕（其 onclick 已先執行）→ 關閉
+    }
+    document.addEventListener('pointerdown', ev => { // 點外面關閉
+        let w = hEl('hmenu-wrap'); if (dr && dr.style.display !== 'none' && w && !w.contains(ev.target)) setMenuOpen(false);
+    }, true);
+    // 長按 ≥400ms 顯示完整名稱；放開不觸發點擊
+    let tip = hEl('htip'), timer = null, tipHide = null, sx = 0, sy = 0, pressed = null, suppress = false;
+    function showTip(btn) {
+        if (!tip) return;
+        tip.textContent = btn.title || (btn.querySelector('.hlabel') || btn).textContent;
+        tip.style.display = 'block';
+        let r = btn.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight, vw = window.innerWidth;
+        let x = Math.min(Math.max(r.left + r.width / 2 - w / 2, 6), vw - w - 6);
+        let y = r.bottom + 6; if (y + h > window.innerHeight - 6) y = Math.max(6, r.top - h - 6);
+        tip.style.left = x + 'px'; tip.style.top = y + 'px';
+        clearTimeout(tipHide); tipHide = setTimeout(hideTip, 1500);
+    }
+    function hideTip() { clearTimeout(tipHide); if (tip) tip.style.display = 'none'; }
+    function cancelPress() { clearTimeout(timer); timer = null; pressed = null; }
+    ui.addEventListener('pointerdown', ev => {
+        let b = ev.target.closest && ev.target.closest('.rbtn'); if (!b || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+        suppress = false; sx = ev.clientX; sy = ev.clientY; pressed = b; clearTimeout(timer);
+        timer = setTimeout(() => { timer = null; if (pressed) { suppress = true; showTip(pressed); } }, 400);
+    });
+    ui.addEventListener('pointermove', ev => { if (timer && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 10) cancelPress(); });
+    ['pointerup', 'pointercancel'].forEach(n => document.addEventListener(n, () => {
+        let wasLong = suppress; cancelPress(); if (wasLong) { hideTip(); setTimeout(() => { suppress = false; }, 80); }
+    }, true));
+    document.addEventListener('click', ev => { // 長按後的放開：吃掉 click
+        if (suppress && ev.target.closest && ev.target.closest('.rbtn')) { ev.stopPropagation(); ev.preventDefault(); suppress = false; }
+    }, true);
+    ui.addEventListener('contextmenu', ev => { if (ev.target.closest && ev.target.closest('.rbtn')) ev.preventDefault(); });
+})();
 function hShow(id, v)   { let e = hEl(id); if (e) e.style.display = v ? '' : 'none'; }
 // 載入畫面的靜態文字：currentLang 在檔案開頭就決定了，所以一開始就能翻譯
 hText('loading-status', t('loadStatus'));
@@ -859,7 +941,7 @@ function tutorialExpandTile() {
 // 回傳目前教學步驟的 { x, y, icon, hintKey, side }；null = 不顯示
 function guideCurrent() {
     if (!selfRef || !isGameLoaded || tutorialStep >= 5) return null;
-    let btnPos = id => { let b = hEl(id), r = b && b.getBoundingClientRect(); return (r && r.width > 0) ? [r.left + r.width / 2, r.top + r.height / 2, r] : null; };
+    let btnPos = id => { let b = hEl(id), r = b && b.getBoundingClientRect(); return (r && r.width > 0) ? [r.left + r.width / 2, b.classList.contains('rbtn') ? r.top + Math.min(27, r.height / 2) : r.top + r.height / 2, r] : null; }; // 圓形鈕：指向圓心（不是含標籤的整個按鈕）
     // 有溫泉蓋好了等著啟用 → 優先指向它
     let rp = pools.find(p => p.state === 'ready'), bp = pools.find(p => p.state === 'building');
     if (rp && (tutorialStep === 0 || tutorialStep === 3) && isBuildMode && !activeShopItem) { let [x, y] = guideWorldToScreen(rp.screenX, rp.screenY + 16); return { x, y, icon: '👆', hintKey: 'guideActivate' }; }
@@ -872,7 +954,7 @@ function guideCurrent() {
             { let [x, y] = tileCenterScreen(g[0], g[1]); return { x, y, icon: '👇', hintKey: tutorialStep === 0 ? 'guideBuild1' : 'guideBuild2' }; }
         case 1: {
             if (activeShopItem && activeShopItem.id === 'path') { g = tutorialTargetTile(); if (g) { let [x, y] = tileCenterScreen(g[0], g[1]); return { x, y, icon: '👇', hintKey: 'guidePlacePath' }; } }
-            let b = btnPos('hbtn-shop'); if (b) return { x: b[0] - b[2].width / 2 - 24, y: b[1], icon: '👉', hintKey: 'guideShop', side: 'left' }; return null; }
+            let b = btnPos('hbtn-shop'); if (b) return { x: b[0] - 27 - 24, y: b[1], icon: '👉', hintKey: 'guideShop', side: 'left' }; return null; }
         case 2: {
             let bb = liveBubbles.find(o => o.active && o.visible);
             if (bb) { let [x, y] = guideWorldToScreen(bb.x, bb.y - 16); return { x, y, icon: '👇', hintKey: 'guideServe' }; }
@@ -1346,9 +1428,9 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.66'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.67'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.66', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.67', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -2321,7 +2403,7 @@ function create() {
         expedPanel = mountPanel(newPanel(), renderExped);
     }
 
-    function setTimeBtn(cls) { let tb = hEl('hbtn-time'); if (tb) tb.className = 'hbtn ' + cls; }
+    function setTimeBtn(cls) { let tb = hEl('hbtn-time'); if (tb) tb.className = 'hbtn rbtn noimg ' + cls; }
     function syncRealTime() {
         if (!btnTimeToggle) return;
         let isNightTime = false;
@@ -2458,6 +2540,7 @@ function create() {
                        currentQuest.type === 'expand' && currentQuest.key === 'qExpand' ? `📜 ${t('qExpand')} (${questStats.expandCount}/${currentQuest.target})` :
                                                          `📜 ${questDesc(currentQuest)}`;
         hText('hud-quest', questTxt);
+        questSigCheck();
         refreshBuildBtn(); // 建造 / 拆除 / 放置中的顏色、圖示、文字
     }
 
@@ -3338,7 +3421,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.66" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.67" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
@@ -3354,6 +3437,7 @@ function create() {
     window.hudRelabel = () => { if (isGameLoaded) { updateHTMLLang(); updateUI(); } }; // 圖示載入失敗時重套標籤
     window.GameAPI = {
         toggleBuild:  () => uiMode.emit('pointerdown'),
+        toggleMenu: () => { let d = hEl('hmenu-drawer'); setMenuOpen(!!d && d.style.display === 'none'); },
         openSettings: () => btnSettings.emit('pointerdown'),
         openDex:      () => btnDex.emit('pointerdown'),
         openShop:     () => btnShopUI.emit('pointerdown'),
