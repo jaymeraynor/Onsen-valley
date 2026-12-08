@@ -21,6 +21,8 @@ let offlineElapsedSec = 0, pendingOffline = null;
 // 時鐘防倒退：持久化「看過的最大時間戳」。純前端沒有可信時間，只能擋回撥重領；
 // 往前撥時鐘仍可作弊，完整防護需要伺服器時間。
 let maxSeenTime = 0;
+let adState = adCapNormalize(null, Date.now()); // v1.0.71：今日獎勵廣告次數（台北日期；ads.js 的純函式）。舊存檔沒有此欄位 → 預設 0
+let curOffline = null;  // 目前離線收益彈窗：{ earned, doubled }
 const OFFLINE_MAX_SEC = 8 * 3600;
 let lastLoginDate   = null;   // 'Mon Apr 07 2026' (Date.toDateString)
 let loginStreak     = 0;
@@ -744,7 +746,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.70`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.71`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -892,13 +894,14 @@ function showFloatingText(x, y, text, color, fontSize = '18px', isFixed = false)
 // --- [Phaser 面板共用元件] ---
 let panelPointers = new Map(); // pointer.id → downTime：從面板上按下的手勢，直到放開前都不交給世界處理
 let uiClickGuard = 0; // 按下面板按鈕後的短暫時間內，不讓同一次點擊穿透到世界
-function anyPanelOpen() { return !!(dexPanel || rosterPanel || settingsPanel || expedPanel || shopPanel); }
+function anyPanelOpen() { return !!(speedPanel || dexPanel || rosterPanel || settingsPanel || expedPanel || shopPanel); }
 function closeAllPanels() {
     if (dexPanel) { dexPanel.destroy(true); dexPanel = null; }
     if (rosterPanel) { rosterPanel.destroy(true); rosterPanel = null; }
     if (settingsPanel) { settingsPanel.destroy(true); settingsPanel = null; }
     if (expedPanel) { expedPanel.destroy(true); expedPanel = null; }
     if (shopPanel) { shopPanel.destroy(true); shopPanel = null; }
+    if (speedPanel) { speedPanel.destroy(true); speedPanel = null; }
     uiClickGuard = performance.now() + 250;
 }
 // 新面板：container 放在鏡頭中心，子物件座標皆相對中心
@@ -920,7 +923,11 @@ function placePanel(c) {
 // 每個 frame：開啟中的面板跟著 zoom / 視窗大小調整；新手指引手指也一併重新定位
 function layoutPanels() {
     let W = selfRef.scale.width, H = selfRef.scale.height;
-    [dexPanel, rosterPanel, settingsPanel, expedPanel, shopPanel].forEach(c => {
+    if (speedPanel && speedPanel.active) { // 施工加速面板：池子完成/不見就關；每秒重畫一次剩餘時間
+        if (speedPanel.pool.state !== 'building' || pools.indexOf(speedPanel.pool) < 0) closeAllPanels();
+        else if (performance.now() > (speedPanel.nextRefresh || 0)) { speedPanel.nextRefresh = performance.now() + 1000; speedPanel.needsRender = true; }
+    }
+    [dexPanel, rosterPanel, settingsPanel, expedPanel, shopPanel, speedPanel].forEach(c => {
         if (!c || !c.active) return;
         if (c.needsRender || c.lastW !== W || c.lastH !== H) refreshPanel(c); else placePanel(c);
     });
@@ -1771,14 +1778,14 @@ const config = {
 const game = new Phaser.Game(config);
 
 let uiScore, uiPremium, uiPlayerLvl, uiQuest, uiMode, btnSettings, uiTime, btnTimeToggle, uiExpedTracker, uiBuildCancel, uiSaveSync;
-let dexPanel = null, shopPanel = null, expedPanel = null, rosterPanel = null, settingsPanel = null; // 皆為 container（鏡頭中心為原點）
+let speedPanel = null, dexPanel = null, shopPanel = null, expedPanel = null, rosterPanel = null, settingsPanel = null; // 皆為 container（鏡頭中心為原點）
 let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.70'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.71'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.70', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.71', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -2316,6 +2323,7 @@ function create() {
                 loginStreak    = data.loginStreak    || 0;
                 lastFreeDrawDate = data.lastFreeDrawDate || null;
                 gachaPity      = data.gachaPity      || 0;
+                adState        = adCapNormalize(data.adState, Date.now());
                 yokaiDatabase.forEach((y, i) => { if (data.dex[i]) { y.unlocked = data.dex[i].unlocked; y.affection = data.dex[i].affection; } });
                 mapSeed = (typeof data.mapSeed === 'number') ? data.mapSeed : null; // old saves: new seed picked in generateNewMap, saved from now on
                 generateNewMap();
@@ -2478,6 +2486,7 @@ function create() {
     // 自動進入：載入完成後自動開始遊戲，不需玩家點擊
     function autoEnter() {
         isGameLoaded = true;
+        AdStats.bump('open'); // 本機數據：今日開啟次數（僅存本機）
         prepareOffline(); // 先入帳離線收益，再做遷移存檔，餘額與時間戳一起落盤
         finalizeSpacingMigration();
         settleNpcs(); // v1.0.69：載入的存檔若有池/覆蓋格蓋在 NPC 出生格上，立刻挪開
@@ -2632,9 +2641,10 @@ function create() {
         settingsPanel = mountPanel(newPanel(), renderSettings);
     }
     function renderSettings(c) {
+        if (c.view === 'stats') { renderStats(c); return; }
         let W = selfRef.scale.width;
         let dw = Math.min(440, Math.floor(W * 0.94)), rowH = 46, headH = 48;
-        let dh = 3 + headH + 14 + rowH * 4 + 44 + 3;
+        let dh = 3 + headH + 14 + rowH * 5 + 44 + 3;
         c.panelW = dw; c.panelH = dh;
         let f = panelFrame(c, dw, dh, t('btnSettings'), { head: UI.wood, headH: headH });
         let lx = -dw / 2 + 22, bx = dw / 2 - 22 - 58, y0 = f.bodyTop + 14 + rowH / 2;
@@ -2660,7 +2670,35 @@ function create() {
                 c.needsRender = true;
             } });
         });
+        let ys = y0 + rowH * 4;
+        pText(c, lx, ys, t('statsRow'), { fontSize: '18px' }).setOrigin(0, 0.5);
+        pBtn(c, bx, ys, 116, 34, t('statsView'), { fill: UI.wood, textColor: UI.goldTxt, onClick: () => { c.view = 'stats'; c.needsRender = true; } });
         pText(c, 0, f.bodyBottom - 24, t('setVfxHint'), { fontSize: '14px', fill: UI.dim, align: 'center', wordWrap: { width: dw - 30 } }).setOrigin(0.5);
+    }
+
+    // v1.0.71：本機數據檢視（只讀 localStorage，不上傳）
+    function renderStats(c) {
+        let W = selfRef.scale.width, headH = 48, rowH = 42, pad = 14;
+        let stats = AdStats.load(), keys = Object.keys(stats).sort().reverse();
+        let shown = keys.slice(0, 7);
+        let dw = Math.min(440, Math.floor(W * 0.94));
+        let dh = 3 + headH + pad + Math.max(1, shown.length) * rowH + 30 + 36 + 44 + pad + 3;
+        c.panelW = dw; c.panelH = dh;
+        let f = panelFrame(c, dw, dh, t('statsTitle'), { head: UI.wood, headH: headH, onClose: () => { c.view = null; c.needsRender = true; } });
+        let lx = -dw / 2 + 22, y = f.bodyTop + pad;
+        if (!shown.length) pText(c, 0, y + rowH / 2, t('statsEmpty'), { fontSize: '16px', fill: UI.dim }).setOrigin(0.5);
+        shown.forEach(k => {
+            let e = stats[k], adsN = AD_PLACEMENTS.reduce((n, pl) => n + (e.ads[pl] || 0), 0);
+            let detail = AD_PLACEMENTS.filter(pl => e.ads[pl]).map(pl => t('pl' + pl.charAt(0).toUpperCase() + pl.slice(1)) + ' ' + e.ads[pl]).join('・') || '—';
+            pText(c, lx, y + 11, t('statsLine', k.slice(5), e.opens, adsN), { fontSize: '15px' }).setOrigin(0, 0.5);
+            pText(c, lx + 8, y + 30, detail, { fontSize: '12px', fill: UI.dim, wordWrap: { width: dw - 60 } }).setOrigin(0, 0.5);
+            y += rowH;
+        });
+        let totOpen = 0, totAds = 0;
+        keys.forEach(k => { totOpen += stats[k].opens; AD_PLACEMENTS.forEach(pl => { totAds += stats[k].ads[pl] || 0; }); });
+        pText(c, lx, y + 14, t('statsTotal', totOpen, totAds), { fontSize: '14px', fill: UI.goldTxt }).setOrigin(0, 0.5);
+        pText(c, 0, y + 38, t('statsNote'), { fontSize: '12px', fill: UI.dim, align: 'center', wordWrap: { width: dw - 30 } }).setOrigin(0.5);
+        pBtn(c, 0, f.bodyBottom - 30, 120, 36, t('statsBack'), { fill: UI.wood, onClick: () => { c.view = null; c.needsRender = true; } });
     }
 
     function saveSettings() { localStorage.setItem('yokai_settings', JSON.stringify(userSettings)); }
@@ -2736,19 +2774,125 @@ function create() {
         }));
     }
 
+    // ── v1.0.71 獎勵廣告：所有廣告點共用 ────────────────────────────────
+    function adToast(str, color) { showFloatingText(selfRef.scale.width / 2, 80, str, color || '#ff7675', '18px', true); }
+    function adHint(placement) { // 次數用完時說明原因（還能看則回傳空字串）
+        let c = adCapCan(adState, placement, Date.now());
+        return c.reason === 'total' ? t('adHintTotal', AD_LIMITS.total) : c.reason === 'placement' ? t('adHintPlacement') : '';
+    }
+    // 播放獎勵廣告 → 看完才記一次並呼叫 apply()；apply 回傳 false 代表沒有實際發獎（不扣次數）。回傳 Promise<boolean>
+    function watchAd(placement, apply) {
+        if (!isGameLoaded || Ads.isBusy()) return Promise.resolve(false);
+        if (!adCapCan(adState, placement, Date.now()).ok) { adToast(adHint(placement) || t('adUsedUp')); return Promise.resolve(false); }
+        return Ads.showRewarded(placement).then(ok => {
+            if (!ok) { adToast(t('adFailed')); return false; }
+            let r = adCapRecord(adState, placement, Date.now()); // 看完當下再驗一次（例如剛好跨日或同時有別處用掉）
+            if (!r.ok) { adToast(adHint(placement) || t('adUsedUp')); return false; }
+            if (apply() === false) return false;
+            adState = r.state; AdStats.bump('ad', placement); saveGameData(true);
+            return true;
+        }).catch(() => false);
+    }
+    function refreshOfflineAd() {
+        let b = document.getElementById('offline-ad-btn'), h = document.getElementById('offline-ad-hint'); if (!b) return;
+        let c = adCapCan(adState, 'offline2x', Date.now());
+        if (curOffline && curOffline.doubled) { b.disabled = true; b.textContent = t('adOfflineUsed'); if (h) h.textContent = ''; }
+        else if (c.ok) { b.disabled = false; b.textContent = t('adOffline', c.left); if (h) h.textContent = ''; }
+        else { b.disabled = true; b.textContent = t('adUsedUp'); if (h) h.textContent = adHint('offline2x'); }
+    }
+    function refreshGachaAd() {
+        let b = document.getElementById('gacha-btn-ad'), h = document.getElementById('gacha-ad-hint'); if (!b) return;
+        let c = adCapCan(adState, 'freedraw', Date.now());
+        b.disabled = !c.ok; b.textContent = c.ok ? t('adGacha', c.left) : t('adUsedUp');
+        if (h) h.textContent = c.ok ? '' : adHint('freedraw');
+    }
+
+    // 施工加速面板：💎立即完成（原本的規則）或 📺看廣告縮短 30 分鐘（每天 5 次）
+    function openSpeedPanel(pool) {
+        closeAllPanels();
+        speedPanel = mountPanel(newPanel(), c => renderSpeed(c, pool));
+        speedPanel.pool = pool;
+    }
+    function renderSpeed(c, pool) {
+        let W = selfRef.scale.width, headH = 48, pad = 14, bh = 44;
+        let dw = Math.min(420, Math.floor(W * 0.94));
+        let can = adCapCan(adState, 'speedup', Date.now()), hint = can.ok ? '' : adHint('speedup');
+        let dh = 3 + headH + pad + 26 + 10 + bh + 10 + bh + 8 + (hint ? 34 : 0) + 10 + 40 + pad + 3;
+        c.panelW = dw; c.panelH = dh;
+        let f = panelFrame(c, dw, dh, t('adSpeedTitle'), { head: UI.wood, headH: headH });
+        let left = Math.max(0, Math.ceil(pool.timeLeft || 0)), mm = Math.floor(left / 60), ss = left % 60;
+        let y = f.bodyTop + pad + 13;
+        pText(c, 0, y, t('adSpeedLeft', (mm >= 60 ? Math.floor(mm / 60) + ':' + ('0' + (mm % 60)).slice(-2) : mm) + ':' + ('0' + ss).slice(-2)), { fontSize: '18px', fill: UI.goldTxt }).setOrigin(0.5);
+        y += 13 + 10 + bh / 2;
+        let cost = Math.ceil((pool.timeLeft || 0) / 10), bw = dw - 40;
+        pBtn(c, 0, y, bw, bh, t('adSpeedGem', cost), { fill: UI.green, onClick: () => {
+            if (pool.state !== 'building') { closeAllPanels(); return; }
+            if (premiumCoin < cost) { adToast(t('adSpeedNoGem')); return; }
+            premiumCoin -= cost; pool.buildEndTime = Date.now();
+            showFloatingText(selfRef.scale.width / 2, 80, t('toastSpeedUp', cost), '#81ecec', '18px', true);
+            closeAllPanels(); updateUI();
+        } });
+        y += bh / 2 + 10 + bh / 2;
+        pBtn(c, 0, y, bw, bh, can.ok ? t('adSpeedAd', can.left) : t('adUsedUp'), { fill: UI.wood, textColor: UI.goldTxt, enabled: can.ok, fontSize: '15px', onClick: () => {
+            watchAd('speedup', () => {
+                if (pool.state !== 'building' || pools.indexOf(pool) < 0) { adToast(t('adSpeedGone')); return false; }
+                let now = Date.now();
+                pool.buildEndTime = Math.max(now, pool.buildEndTime - 30 * 60 * 1000); // 不會短於 0；歸零後由 update() 走原本的完成流程
+                pool.timeLeft = Math.max(0, (pool.buildEndTime - now) / 1000);
+                adToast(t('adSpeedDone'), '#55efc4'); updateUI();
+                return true;
+            }).then(() => { if (speedPanel === c && c.active) c.needsRender = true; });
+        } });
+        y += bh / 2 + 8;
+        if (hint) { pText(c, 0, y + 17, hint, { fontSize: '12px', fill: UI.dim, align: 'center', wordWrap: { width: dw - 40 } }).setOrigin(0.5); y += 34; }
+        pBtn(c, 0, y + 10 + 20, 120, 36, t('adSpeedClose'), { fill: UI.vermDk, onClick: () => closeAllPanels() });
+    }
+
     function openShop() {
         if (shopPanel) { closeAllPanels(); return; }
         closeAllPanels();
         shopPanel = mountPanel(newPanel(), renderShop);
     }
     function renderShop(c) {
-        let W = selfRef.scale.width, headH = 48, rowH = 62, pad = 10;
+        c.tab = c.tab || 0;
+        let W = selfRef.scale.width, headH = 48, rowH = c.tab === 0 ? 62 : 68, pad = 10, tabH = 38;
         let dw = Math.min(560, Math.floor(W * 0.94));
-        let dh = 3 + headH + pad + rowH * itemDatabase.length + pad + 3;
+        const IAP = [['iapGemPack', 'iapGemPackD', '💎'], ['iapStarter', 'iapStarterD', '🎁'], ['iapMonth', 'iapMonthD', '🗓️'], ['iapNoAds', 'iapNoAdsD', '🚫']];
+        let nRows = c.tab === 0 ? itemDatabase.length : 1 + IAP.length;
+        let dh = 3 + headH + pad + tabH + pad + rowH * nRows + pad + 3;
         c.panelW = dw; c.panelH = dh;
         let f = panelFrame(c, dw, dh, t('shopTitle'), { head: UI.wood, headH: headH });
+        let tabY = f.bodyTop + pad + tabH / 2, tw2 = (dw - 6 - pad * 2 - 8) / 2;
+        [['shopTabDecor', 0], ['shopTabGem', 1]].forEach(([k, i]) => {
+            pBtn(c, -dw / 2 + 3 + pad + tw2 / 2 + i * (tw2 + 8), tabY, tw2, tabH, t(k), { fill: c.tab === i ? UI.green : UI.wood, fontSize: '15px', onClick: () => { if (c.tab !== i) { c.tab = i; c.needsRender = true; } } });
+        });
+        let top = f.bodyTop + pad + tabH + pad, left = -dw / 2 + 3 + pad, rowW = dw - 6 - pad * 2;
+        if (c.tab === 1) {
+            // 看廣告得 5💎
+            let y = top + rowH / 2, can = adCapCan(adState, 'shopgem', Date.now());
+            pRect(c, 0, y, rowW, rowH - 6, UI.navyLt).setStrokeStyle(2, 0x3a4378);
+            let ix = left + 28, nx = ix + 36, bw = 88, tw = rowW - (nx - left) - bw - 20;
+            pText(c, ix, y, '📺', { fontSize: '28px' }).setOrigin(0.5);
+            pText(c, nx, y - 14, t('adShopRow'), { fontSize: '16px', wordWrap: { width: tw }, maxLines: 1 }).setOrigin(0, 0.5);
+            pText(c, nx, y + 12, can.ok ? t('adShopLeft', Math.min(can.left, AD_LIMITS.shopgem)) : adHint('shopgem'), { fontSize: can.ok ? '15px' : '12px', fill: can.ok ? UI.goldTxt : UI.dim, wordWrap: { width: tw } }).setOrigin(0, 0.5);
+            pBtn(c, left + rowW - 10 - bw / 2, y, bw, 38, can.ok ? t('adShopWatch') : t('adUsedUp').replace('📺 ', ''), { fill: UI.green, enabled: can.ok, fontSize: '14px', onClick: () => {
+                watchAd('shopgem', () => { premiumCoin += 5; updateUI(); adToast(t('adShopDone'), '#81ecec'); return true; })
+                    .then(() => { if (shopPanel === c && c.active) c.needsRender = true; });
+            } });
+            // 內購商品（佔位：尚未開放，不能購買）
+            IAP.forEach(([nk, dk, em], i) => {
+                let yy = top + rowH * (i + 1) + rowH / 2;
+                pRect(c, 0, yy, rowW, rowH - 6, UI.navyLt).setStrokeStyle(2, 0x3a4378);
+                pText(c, ix, yy, em, { fontSize: '28px' }).setOrigin(0.5);
+                pText(c, nx, yy - 18, t(nk), { fontSize: '16px', wordWrap: { width: tw }, maxLines: 1 }).setOrigin(0, 0.5);
+                pText(c, nx, yy, t(dk), { fontSize: '11px', fill: UI.dim, wordWrap: { width: tw }, maxLines: 1 }).setOrigin(0, 0.5);
+                pText(c, nx, yy + 18, t('iapSoon'), { fontSize: '14px', fill: UI.goldTxt }).setOrigin(0, 0.5); // 價格位置
+                pBtn(c, left + rowW - 10 - bw / 2, yy, bw, 38, t('buy'), { fill: UI.wood, enabled: false });
+            });
+            return;
+        }
         itemDatabase.forEach((item, i) => {
-            let y = f.bodyTop + pad + rowH * i + rowH / 2, left = -dw / 2 + 3 + pad;
+            let y = top + rowH * i + rowH / 2;
             pRect(c, 0, y, dw - 6 - pad * 2, rowH - 6, UI.navyLt).setStrokeStyle(2, 0x3a4378);
             let k = decorPxKey(item.id, 1), ix = left + 28;
             if (hasPx(selfRef, k)) pAdd(c, fitImage(selfRef.add.image(ix, y, k).setOrigin(0.5), 40, 40));
@@ -2890,7 +3034,7 @@ function create() {
         try { saveData = {
             tutorialStep: tutorialStep, lastSaveTime: (maxSeenTime = Math.max(maxSeenTime, Date.now())), maxSeenTime: maxSeenTime,
             score: score, premiumCoin: premiumCoin, playerLevel: playerLevel, playerExp: playerExp, questStats: questStats, currentQuest: currentQuest, ownedYokais: ownedYokais, unlockedIslands: unlockedIslands, mapSeed: mapSeed, terrainVersion: 2, terrainOverrides: terrainOverrides, layoutVer: layoutVer,
-            lastLoginDate, loginStreak, lastFreeDrawDate, gachaPity,
+            lastLoginDate, loginStreak, lastFreeDrawDate, gachaPity, adState,
             dex: yokaiDatabase.map(y => ({ unlocked: y.unlocked, affection: y.affection })),
             unlockedTiles: (() => { let coords = []; for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) if (mapData[y][x].unlocked) coords.push([x, y]); return coords; })(),
             pools: pools.map(p => ({ x: p.gridX, y: p.gridY, lvl: p.level, state: p.state, timeLeft: p.timeLeft, total: p.totalBuildTime, occ: p.occupants, res: p.reserved, nextLevel: p.nextLevel, max: p.maxOccupants, crowded: p.crowded ? 1 : undefined })),
@@ -3402,8 +3546,7 @@ function create() {
                 showFloatingText(p.worldX, p.worldY, t('toastActivated', expGain), '#55efc4'); return; 
             }
             if (targetPool && targetPool.state === 'building') {
-                let skipCost = Math.ceil(targetPool.timeLeft / 10); 
-                if (premiumCoin >= skipCost) { premiumCoin -= skipCost; targetPool.buildEndTime = Date.now(); showFloatingText(p.worldX, p.worldY, t('toastSpeedUp', skipCost), '#81ecec'); updateUI(); } 
+                openSpeedPanel(targetPool); // v1.0.71：改成加速面板（花靈石立即完成 / 看廣告縮短 30 分鐘）；花費公式不變
                 return; 
             }
             let nextLevel = status + 1; 
@@ -3904,6 +4047,7 @@ function create() {
         if (!pendingOffline) return;
         if (isOtherModalOpen()) return; // 排隊，等其他視窗關閉
         let { sec, earned } = pendingOffline; pendingOffline = null;
+        curOffline = { earned: earned, doubled: false }; refreshOfflineAd();
         let set = (id, v) => { let el = document.getElementById(id); if (el) el.textContent = v; };
         set('offline-modal-title', t('offlineTitle')); set('offline-away-lbl', t('offlineAway')); set('offline-earned-lbl', t('offlineEarned')); set('offline-ok-btn', t('offlineOk'));
         set('offline-away', t('durHM', Math.floor(sec / 3600), Math.floor((sec % 3600) / 60)));
@@ -3960,7 +4104,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.70" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.71" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
@@ -4001,7 +4145,18 @@ function create() {
             document.getElementById('login-modal').style.display = 'none';
             showPendingOffline();
         },
-        closeOffline: () => { document.getElementById('offline-modal').style.display = 'none'; },
+        closeOffline: () => { document.getElementById('offline-modal').style.display = 'none'; curOffline = null; },
+        // 離線收益 ×2：看完廣告再給一份同額收益；每次彈窗只能用一次
+        offlineDouble: () => {
+            if (!isGameLoaded || !curOffline || curOffline.doubled) return;
+            let cur = curOffline;
+            watchAd('offline2x', () => {
+                if (cur.doubled) return false;
+                cur.doubled = true; score += cur.earned; updateUI();
+                showFloatingText(selfRef.scale.width / 2, selfRef.scale.height / 2, `+${cur.earned} 🌰`, '#fbc531', '24px', true);
+                return true;
+            }).then(() => refreshOfflineAd());
+        },
 
         // 召喚面板
         openGacha: () => {
@@ -4010,6 +4165,7 @@ function create() {
             let freeAvail = lastFreeDrawDate !== today;
             let btn = document.getElementById('gacha-btn-free');
             if (btn) { btn.disabled = !freeAvail; btn.textContent = freeAvail ? t('gachaFree') : `✅ ${t('loginDone')}`; }
+            refreshGachaAd();
             document.getElementById('gacha-pity-num').textContent = gachaPity;
             document.getElementById('gacha-result-area').innerHTML = '';
             document.getElementById('gacha-modal-title').textContent = t('gachaTitle');
@@ -4023,7 +4179,15 @@ function create() {
         closeGacha: () => { document.getElementById('gacha-modal').style.display = 'none'; },
 
         // 抽卡邏輯
-        gachaDraw: (count, isFree = false) => {
+        // 看廣告免費單抽（每天 1 次）：看完才抽，抽卡規則（保底、重複退還）與一般相同，只是不扣靈石
+        gachaAd: () => {
+            if (!isGameLoaded) return;
+            watchAd('freedraw', () => {
+                if (hudBlocked()) return false;
+                window.GameAPI.gachaDraw(1, false, true); return true;
+            }).then(() => refreshGachaAd());
+        },
+        gachaDraw: (count, isFree = false, isAd = false) => {
             if (!isGameLoaded) return;
             let today = new Date().toDateString();
             if (isFree) {
@@ -4031,7 +4195,7 @@ function create() {
                 lastFreeDrawDate = today;
                 let btn = document.getElementById('gacha-btn-free');
                 if (btn) { btn.disabled = true; btn.textContent = `✅ ${t('loginDone')}`; }
-            } else {
+            } else if (!isAd) {
                 let cost = count === 10 ? 90 : 10;
                 if (premiumCoin < cost) { showFloatingText(selfRef.scale.width/2, 80, t('gachaNoGems'), '#ff7675', '18px', true); return; }
                 premiumCoin -= cost; updateUI();

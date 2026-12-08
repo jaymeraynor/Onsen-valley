@@ -572,3 +572,15 @@ canvas {
 @keyframes guide-bob-x { from { margin-left: 0; } to { margin-left: 14px; } }
 #guide-bubble { position: fixed; z-index: 260; max-width: min(260px, 70vw); padding: 7px 12px; border-radius: 12px; background: #fff7e0; color: #3a2414; border: 2px solid #c8922a; font: bold 14px/1.35 var(--ui-font, sans-serif); text-align: center; pointer-events: none; box-shadow: 0 3px 8px rgba(0,0,0,.45); }
 .guide-hidden { display: none !important; }
+
+/* ── v1.0.71 獎勵廣告（測試廣告遮罩）& 提示 ───────────────── */
+.ad-overlay { position: fixed; inset: 0; z-index: 9000; background: rgba(5,7,15,.82); display: flex; align-items: center; justify-content: center; touch-action: none; }
+.ad-box { text-align: center; color: var(--cream); font-family: var(--ui-font, sans-serif); padding: 22px 28px; border: 2px solid var(--gold); border-radius: 14px; background: var(--navy2); box-shadow: 0 6px 24px rgba(0,0,0,.6); max-width: 86vw; }
+.ad-tag { display: inline-block; font-size: 20px; font-weight: bold; color: #2a1608; background: var(--gold); padding: 3px 16px; border-radius: 999px; }
+.ad-sub { font-size: 13px; color: var(--dim); margin: 10px 0 4px; }
+.ad-count { font-size: 64px; font-weight: bold; color: var(--gold); line-height: 1.1; }
+.ad-hint2 { font-size: 12px; color: var(--dim); margin-bottom: 12px; }
+.ad-close { margin: 0 auto; justify-content: center; }
+.ad-hint { font-size: 12px; color: var(--dim); margin: 0 0 10px; min-height: 0; }
+.ad-hint:empty { display: none; }
+.hbtn:disabled { opacity: .55; filter: grayscale(.4); cursor: not-allowed; }
