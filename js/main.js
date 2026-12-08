@@ -744,7 +744,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.69`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.70`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -1776,9 +1776,9 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.69'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.70'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.69', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.70', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -2363,13 +2363,12 @@ function create() {
                     let sx = offsetX + (p.x - p.y) * halfWidth, sy = offsetY + (p.x + p.y) * halfHeight;
                     let poolGraphics = selfRef.add.graphics().setDepth(p.x+p.y+0.1); 
                     drawPool(poolGraphics, sx, sy, p.lvl, p.state);
-                    let pBar = selfRef.add.rectangle(sx, sy+35, 40, 6, 0xffffff).setDepth(1000).setVisible(p.state === 'building');
+                    let pBar = selfRef.add.rectangle(sx, sy+35, 40, 6, 0x000000, 0.45).setDepth(1000).setVisible(p.state === 'building');
                     let barW = p.state === 'building' ? 40 * (1 - (p.timeLeft / p.total)) : 0;
                     let pFill = selfRef.add.rectangle(sx-20, sy+35, barW, 6, 0x55efc4).setOrigin(0, 0.5).setDepth(1001).setVisible(p.state === 'building');
                     let lvlTxt = selfRef.add.text(sx, sy + LVL_LABEL_Y, t('poolLv', p.lvl), LVL_LABEL_STYLE).setOrigin(0.5).setDepth(p.x+p.y + LVL_LABEL_DEPTH).setVisible(p.state === 'active');
-                    let tTxt = selfRef.add.text(sx, sy + 45, p.timeLeft>0 ? t('secShort', Math.ceil(p.timeLeft)) : '', { fontSize: '13px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(p.x+p.y + 0.2).setVisible(p.state === 'building');
                     
-                    let pObj = { gridX: p.x, gridY: p.y, screenX: sx, screenY: sy, depthLevel: p.x+p.y, occupants: 0, reserved: 0, nextLevel: p.nextLevel || (p.lvl + 1), maxOccupants: p.max, level: p.lvl, state: p.state, buildEndTime: Date.now() + (p.timeLeft*1000), totalBuildTime: p.total, timeLeft: p.timeLeft, graphics: poolGraphics, barBg: pBar, barFill: pFill, lvlText: lvlTxt, timeText: tTxt, crowded: !!p.crowded };
+                    let pObj = { gridX: p.x, gridY: p.y, screenX: sx, screenY: sy, depthLevel: p.x+p.y, occupants: 0, reserved: 0, nextLevel: p.nextLevel || (p.lvl + 1), maxOccupants: p.max, level: p.lvl, state: p.state, buildEndTime: Date.now() + (p.timeLeft*1000), totalBuildTime: p.total, timeLeft: p.timeLeft, graphics: poolGraphics, barBg: pBar, barFill: pFill, lvlText: lvlTxt, crowded: !!p.crowded };
                     if (p.state === 'ready') {
                         pObj.readyIcon = selfRef.add.text(sx, sy - 30, '❗', { fontSize: '28px' }).setOrigin(0.5).setDepth(1001);
                         selfRef.tweens.add({ targets: pObj.readyIcon, y: sy - 45, yoyo: true, repeat: -1, duration: 500, ease: 'Sine.easeInOut' });
@@ -3130,7 +3129,7 @@ function create() {
     function relocatePool(pool, fx, fy, tx, ty) {
         let nsx = offsetX + (tx - ty) * halfWidth, nsy = offsetY + (tx + ty) * halfHeight;
         let dx = nsx - pool.screenX, dy = nsy - pool.screenY, dd = (tx + ty) - (fx + fy);
-        [pool.barBg, pool.barFill, pool.lvlText, pool.timeText, pool.emitter].forEach(o => shiftObj(o, dx, dy, dd));
+        [pool.barBg, pool.barFill, pool.lvlText, pool.emitter].forEach(o => shiftObj(o, dx, dy, dd));
         if (pool.readyIcon && pool.readyIcon.scene) { // 飄動 tween 的端點是絕對座標 → 重建
             selfRef.tweens.killTweensOf(pool.readyIcon);
             pool.readyIcon.setPosition(nsx, nsy - 30);
@@ -3421,11 +3420,10 @@ function create() {
                     tile.status = nextLevel; tileViewDirty = true;
                     let buildDuration = getBuildTime(nextLevel); let endTime = Date.now() + (buildDuration*1000);
                     let poolGraphics = selfRef.add.graphics().setDepth(clickGx+clickGy+0.1); drawPool(poolGraphics, sx, sy, 1, 'building');
-                    let pBar = selfRef.add.rectangle(sx, sy+35, 40, 6, 0xffffff).setDepth(1000);
+                    let pBar = selfRef.add.rectangle(sx, sy+35, 40, 6, 0x000000, 0.45).setDepth(1000);
                     let pFill = selfRef.add.rectangle(sx-20, sy+35, 0, 6, 0x55efc4).setOrigin(0, 0.5).setDepth(1001);
                     let lvlTxt = selfRef.add.text(sx, sy + LVL_LABEL_Y, t('poolLv', 1), LVL_LABEL_STYLE).setOrigin(0.5).setDepth(clickGx+clickGy + LVL_LABEL_DEPTH).setVisible(false);
-                    let tTxt = selfRef.add.text(sx, sy + 45, '', { fontSize: '13px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(clickGx+clickGy + 0.2);
-                    pools.push({ gridX: clickGx, gridY: clickGy, screenX: sx, screenY: sy, depthLevel: clickGx+clickGy, occupants: 0, reserved: 0, maxOccupants: getCapacity(1), level: 1, state: 'building', buildEndTime: endTime, totalBuildTime: buildDuration, graphics: poolGraphics, barBg: pBar, barFill: pFill, lvlText: lvlTxt, timeText: tTxt });
+                    pools.push({ gridX: clickGx, gridY: clickGy, screenX: sx, screenY: sy, depthLevel: clickGx+clickGy, occupants: 0, reserved: 0, maxOccupants: getCapacity(1), level: 1, state: 'building', buildEndTime: endTime, totalBuildTime: buildDuration, graphics: poolGraphics, barBg: pBar, barFill: pFill, lvlText: lvlTxt });
                     startConstructionFx(pools[pools.length - 1]); invalidateRoutes();
                     showFloatingText(p.worldX, p.worldY, t('toastBuilding'), '#f39c12');
                 } else {
@@ -3493,8 +3491,6 @@ function create() {
         if(targetPool.emitter) targetPool.emitter.stop(); if(targetPool.lvlText) targetPool.lvlText.setVisible(false);
         drawPool(targetPool.graphics, targetPool.screenX, targetPool.screenY, nextLevel, 'building'); startConstructionFx(targetPool);
         targetPool.barBg.setVisible(true); targetPool.barFill.setVisible(true);
-        if (!targetPool.timeText) targetPool.timeText = selfRef.add.text(targetPool.screenX, targetPool.screenY + 25, '', { fontSize: '13px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(targetPool.depthLevel + 0.2);
-        targetPool.timeText.setVisible(true);
         mapData[targetPool.gridY][targetPool.gridX].status = nextLevel; tileViewDirty = true; invalidateRoutes();
         showFloatingText(targetPool.screenX, targetPool.screenY - 40, t('toastBuildStart'), '#f39c12');
     }
@@ -3510,7 +3506,6 @@ function create() {
             targetPool.readyIcon = null;
         }
         if(targetPool.lvlText) targetPool.lvlText.destroy();
-        if(targetPool.timeText) targetPool.timeText.destroy(); 
         mapData[targetPool.gridY][targetPool.gridX].status = 0; tileViewDirty = true; let pIndex = pools.indexOf(targetPool); if(pIndex > -1) pools.splice(pIndex, 1); invalidateRoutes();
         showFloatingText(targetPool.screenX, targetPool.screenY - 40, t('toastRefund', refund), '#fbc531');
     }
@@ -3965,7 +3960,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.69" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.70" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
@@ -4314,12 +4309,11 @@ function update(time) {
             let timeLeft = (p.buildEndTime - now) / 1000;
             if (timeLeft <= 0) {
                 stopConstructionFx(p); p.state = 'ready'; p.timeLeft = 0; p.barBg.setVisible(false); p.barFill.setVisible(false);
-                if(p.timeText) p.timeText.setVisible(false);
                 if(!p.readyIcon || !p.readyIcon.active) {
                     p.readyIcon = selfRef.add.text(p.screenX, p.screenY - 30, '❗', { fontSize: '28px' }).setOrigin(0.5).setDepth(1001);
                     selfRef.tweens.add({ targets: p.readyIcon, y: p.screenY - 45, yoyo: true, repeat: -1, duration: 500, ease: 'Sine.easeInOut' });
                 }
-            } else { p.timeLeft = timeLeft; p.barFill.width = 40 * (1 - (timeLeft / p.totalBuildTime)); if(p.timeText) p.timeText.setText(t('secShort', Math.ceil(timeLeft))).setVisible(true); }
+            } else { p.timeLeft = timeLeft; p.barFill.width = 40 * (1 - (timeLeft / p.totalBuildTime)); }
         }
     }
     
