@@ -472,12 +472,16 @@ canvas {
     pointer-events: none;
 }
 
+/* ☰ 選單抽屜：透明擋板（在 canvas 之上、按鈕/抽屜之下） */
+#hmenu-backdrop { position: absolute; inset: 0; z-index: -1; display: none; pointer-events: auto; background: transparent; touch-action: none; }
+
 /* ☰ 選單抽屜 */
 #hmenu-wrap { position: relative; }
 #hmenu-drawer {
     position: absolute; top: 0; left: calc(100% + 4px); z-index: 5;
     display: flex; flex-direction: column; gap: 2px; padding: 6px 4px 2px;
     background: rgba(90,58,34,.82); border-radius: 18px;
+    overflow-y: auto; overscroll-behavior: contain;
     box-shadow: inset 0 0 0 1px rgba(246,196,83,.55), 0 4px 10px rgba(0,0,0,.4);
 }
 #hmenu-drawer[style*="none"] { display: none !important; }

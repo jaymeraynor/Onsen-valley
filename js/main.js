@@ -766,16 +766,45 @@ function setQuestCollapsed(c) {
     let q = hEl('hud-quest'); if (q) q.classList.toggle('collapsed', !!c);
     try { localStorage.setItem('onsen_questCollapsed', c ? '1' : '0'); } catch (e) {}
 }
+let menuBackdrop = null, backdropHold = 0;
+function getMenuBackdrop() { // 抽屜開啟時的透明全螢幕擋板：點地圖只關抽屜，事件不會傳到 Phaser
+    if (menuBackdrop) return menuBackdrop;
+    let ui = hEl('html-ui'); if (!ui) return null;
+    let bd = document.createElement('div'); bd.id = 'hmenu-backdrop'; menuBackdrop = bd;
+    let swallow = ev => { ev.stopPropagation(); ev.preventDefault(); };
+    let release = ev => { swallow(ev); if (!backdropHold) return; backdropHold = 0; setTimeout(() => { if (bd.dataset.open !== '1') bd.style.display = 'none'; }, 0); };
+    bd.addEventListener('pointerdown', ev => { swallow(ev); backdropHold = 1; setMenuOpen(false); });
+    ['pointerup', 'pointercancel', 'mouseup', 'touchend', 'touchcancel'].forEach(t => bd.addEventListener(t, release));
+    ['mousedown', 'touchstart', 'touchmove', 'pointermove', 'mousemove', 'contextmenu', 'dblclick'].forEach(t => bd.addEventListener(t, swallow));
+    bd.addEventListener('click', ev => { swallow(ev); if (bd.dataset.open !== '1') bd.style.display = 'none'; backdropHold = 0; });
+    ui.insertBefore(bd, ui.firstChild);
+    return bd;
+}
+function clampMenuDrawer(d) {
+    let vv = window.visualViewport, vh = vv ? vv.height : window.innerHeight, m = 6;
+    let pr = document.createElement('div'); pr.style.cssText = 'position:fixed;visibility:hidden;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)';
+    document.body.appendChild(pr); let pcs = getComputedStyle(pr), safeTop = parseFloat(pcs.paddingTop) || 0, safeBot = parseFloat(pcs.paddingBottom) || 0; pr.remove();
+    d.style.maxHeight = Math.max(80, vh - m * 2 - safeTop - safeBot) + 'px'; d.style.overflowY = 'auto';
+    d.style.transform = '';
+    let r = d.getBoundingClientRect(), dy = 0;
+    if (r.bottom > vh - m - safeBot) dy = vh - m - safeBot - r.bottom;
+    if (r.top + dy < m + safeTop) dy = m + safeTop - r.top;
+    if (dy) d.style.transform = 'translateY(' + Math.round(dy) + 'px)';
+}
 function setMenuOpen(open) {
     let d = hEl('hmenu-drawer'), b = hEl('hbtn-menu'); if (!d || !b) return;
     d.style.display = open ? '' : 'none';
-    if (open) { // 太靠下放不下就往上長
-        d.classList.remove('up');
+    let bd = getMenuBackdrop();
+    if (bd) { bd.dataset.open = open ? '1' : '0'; if (open) bd.style.display = 'block'; else if (!backdropHold) bd.style.display = 'none'; }
+    if (open) { // 太靠下放不下就往上長；再夾回可視範圍
+        d.classList.remove('up'); d.style.transform = '';
         let r = d.getBoundingClientRect(); if (r.bottom > window.innerHeight - 6) d.classList.add('up');
+        clampMenuDrawer(d);
     }
     b.classList.toggle('open', open); b.setAttribute('aria-expanded', open ? 'true' : 'false');
     refreshMenuDot();
 }
+window.addEventListener('resize', () => { let d = hEl('hmenu-drawer'); if (d && d.style.display !== 'none') clampMenuDrawer(d); });
 function refreshMenuDot() { // 抽屜內任何按鈕有徽章/紅點 → ☰ 在抽屜關著時顯示紅點
     let d = hEl('hmenu-drawer'), b = hEl('hbtn-menu'); if (!d || !b) return;
     let dot = b.querySelector('.hbadge-dot'), has = !!d.querySelector('.hbadge, .hbadge-dot, .badge, .has-badge') || !!d.querySelector('.rbtn.has-badge');
@@ -795,7 +824,7 @@ function refreshMenuDot() { // 抽屜內任何按鈕有徽章/紅點 → ☰ 在
         dr.addEventListener('click', () => setMenuOpen(false)); // 按下抽屜內任一鈕（其 onclick 已先執行）→ 關閉
     }
     document.addEventListener('pointerdown', ev => { // 點外面關閉
-        let w = hEl('hmenu-wrap'); if (dr && dr.style.display !== 'none' && w && !w.contains(ev.target)) setMenuOpen(false);
+        let w = hEl('hmenu-wrap'); if (dr && dr.style.display !== 'none' && w && !w.contains(ev.target) && ev.target !== menuBackdrop) setMenuOpen(false);
     }, true);
     // 長按 ≥400ms 顯示完整名稱；放開不觸發點擊
     let tip = hEl('htip'), timer = null, tipHide = null, sx = 0, sy = 0, pressed = null, suppress = false;
