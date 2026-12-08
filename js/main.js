@@ -1234,7 +1234,7 @@ function poolSpaceOkIn(gx, gy, lvl, selfPool, P, D) {
     if (!selfPool && (spacingConflict(gx, gy, null, P, D) || coverHasDecor(gx, gy, D, null))) return false; // v1.0.69：新池的 4 個覆蓋格上不可有任何裝飾
     return true;
 }
-function poolSpaceOk(gx, gy, lvl, selfPool) { return poolSpaceOkIn(gx, gy, lvl, selfPool, pools, decors); }
+function poolSpaceOk(gx, gy, lvl, selfPool) { return poolSpaceOkIn(gx, gy, lvl, selfPool, pools, decors) && (selfPool || accessKeptAfter({ newPool: { x: gx, y: gy } })); } // v1.0.70：新建要通過「不讓任何池失去入口」；升級不檢查
 // 統一的放置/搬移合法性。kind = 'pool' | 'decor'（商店建築/裝飾/路，1x1）。
 // self = 正在搬移的物件（pool 或 decor 物件）；item = 新放置的商店商品（無 self 時用來判斷是否小型裝飾）。
 function placementValidIn(gx, gy, kind, self, item, P, D) {
@@ -1253,7 +1253,76 @@ function placementValidIn(gx, gy, kind, self, item, P, D) {
     if (!isSmallDecor(selfDecor || item)) for (let k = 0; k < P.length; k++) if (Math.max(Math.abs(P[k].gridX - gx), Math.abs(P[k].gridY - gy)) < 2) return false;
     return true;
 }
-function placementValid(gx, gy, kind, self, item) { return placementValidIn(gx, gy, kind, self, item, pools, decors); }
+function placementValid(gx, gy, kind, self, item) {
+    if (!placementValidIn(gx, gy, kind, self, item, pools, decors)) return false;
+    if (kind === 'pool') return accessKeptAfter(self ? { pool: self, toX: gx, toY: gy } : { newPool: { x: gx, y: gy } });
+    let src = self || item || {};
+    return accessKeptAfter({ decor: { obj: self || null, gx: gx, gy: gy, itemId: src.itemId || src.id, isWall: !!src.isWall } });
+}
+// v1.0.70：模擬提案後的佈局。原本有進出格的每座池（以及被搬移/新建的池本身）提案後都必須仍有進出格，否則拒絕。
+// ch = { pool, toX, toY } 搬池 | { newPool:{x,y} } 新建 | { decor:{obj|null, gx, gy, itemId, isWall} } 放/搬裝飾。回傳 true = 可行。
+// 池 q 在 (P,D) 下是否有進出格。等價於 poolAccessTile(q,{pools:P,decors:D}) !== null：poolEntries 只有在「沒有任何合格覆蓋格」時才回傳 null
+// （BFS 只用來在多個候選中挑一個），所以只需檢查候選存在與否，不必跑 BFS。cs = 預先建好的 {poolKeys, decorAny, owners}。
+function accessCtx(P, D) {
+    let n = gridSize, poolKeys = new Set(), decorAt = new Map(), owners = new Map();
+    for (let i = 0; i < P.length; i++) poolKeys.add(P[i].gridY * n + P[i].gridX);
+    for (let i = 0; i < D.length; i++) decorAt.set(D[i].gy * n + D[i].gx, D[i]);
+    for (let i = 0; i < P.length; i++) { let c = poolCoverTiles(P[i]); for (let j = 0; j < c.length; j++) { let k = c[j].y * n + c[j].x; owners.set(k, (owners.get(k) || 0) + 1); } }
+    return { P: P, D: D, poolKeys: poolKeys, decorAt: decorAt, owners: owners };
+}
+function hasAccessFast(pool, cx) {
+    let n = gridSize, cov = poolCoverTiles(pool);
+    for (let i = 0; i < cov.length; i++) {
+        let x = cov[i].x, y = cov[i].y, k = y * n + x, t = mapData[y] && mapData[y][x];
+        if (t && t.unlocked && (t.status === 0 || t.status === -1) && !cx.poolKeys.has(k) && !cx.decorAt.has(k) && cx.owners.get(k) === 1) return true;
+    }
+    let ds = [[1, 1], [-1, 1], [1, -1], [-1, -1]];
+    for (let i = 0; i < 4; i++) {
+        let x = pool.gridX + ds[i][0], y = pool.gridY + ds[i][1];
+        if (x < 0 || y < 0 || x >= n || y >= n) continue;
+        let t = mapData[y] && mapData[y][x], k = y * n + x;
+        if (!t || !t.unlocked || (t.status !== 0 && t.status !== -1) || cx.owners.has(k)) continue;
+        if (cx.poolKeys.has(k)) continue;
+        let d = cx.decorAt.get(k);
+        if (d && (d.isWall || d.itemId !== 'path')) continue;
+        return true;
+    }
+    return false;
+}
+function accessObjId(o) { if (!o) return 0; let v = accessObjIds.get(o); if (!v) { v = ++accessObjSeq; accessObjIds.set(o, v); } return v; }
+function accessKeptAfter(ch, P0, D0) {
+    let memoKey = null;
+    if (!P0 && !D0) { // 預設（目前佈局）：依 layoutEpoch 記憶化
+        if (accessMemoEpoch !== layoutEpoch) { accessMemo.clear(); accessMemoEpoch = layoutEpoch; }
+        memoKey = ch.newPool ? 'n|' + ch.newPool.x + '|' + ch.newPool.y
+            : ch.pool ? 'p|' + accessObjId(ch.pool) + '|' + ch.toX + '|' + ch.toY
+            : 'd|' + accessObjId(ch.decor.obj) + '|' + ch.decor.gx + '|' + ch.decor.gy + '|' + ch.decor.itemId + '|' + (ch.decor.isWall ? 1 : 0);
+        let hit = accessMemo.get(memoKey); if (hit !== undefined) return hit;
+    }
+    P0 = P0 || pools; D0 = D0 || decors;
+    let cx0 = accessCtx(P0, D0);
+    let before = P0.map(function(q) { return hasAccessFast(q, cx0); });
+    let P = P0.map(function(q) { return ch.pool === q ? { gridX: ch.toX, gridY: ch.toY, level: q.level } : q; });
+    let D = D0.slice();
+    if (ch.newPool) P.push({ gridX: ch.newPool.x, gridY: ch.newPool.y, level: 1 });
+    if (ch.decor) { if (ch.decor.obj) D = D.filter(function(d) { return d !== ch.decor.obj; }); D.push({ gx: ch.decor.gx, gy: ch.decor.gy, itemId: ch.decor.itemId, isWall: !!ch.decor.isWall }); }
+    let patched = [];
+    let setSt = function(x, y, v) { patched.push([x, y, mapData[y][x].status]); mapData[y][x].status = v; };
+    let ok = true;
+    try {
+        if (ch.pool && (ch.pool.gridX !== ch.toX || ch.pool.gridY !== ch.toY)) { let st = mapData[ch.pool.gridY][ch.pool.gridX].status; setSt(ch.pool.gridX, ch.pool.gridY, 0); setSt(ch.toX, ch.toY, st || 1); }
+        if (ch.newPool) setSt(ch.newPool.x, ch.newPool.y, 1);
+        let cx = accessCtx(P, D);
+        for (let i = 0; i < P.length && ok; i++) {
+            let mustHave = i >= P0.length || (ch.pool === P0[i] && (ch.pool.gridX !== ch.toX || ch.pool.gridY !== ch.toY)) || before[i];
+            if (mustHave && !hasAccessFast(P[i], cx)) ok = false;
+        }
+    } finally {
+        for (let i = patched.length - 1; i >= 0; i--) mapData[patched[i][1]][patched[i][0]].status = patched[i][2];
+    }
+    if (memoKey !== null) accessMemo.set(memoKey, ok);
+    return ok;
+}
 // POOLCOVER_START
 // v1.0.69：放大後的池圖（頂面菱形寬 POOL_VIS_TILES 格 ≈ 1.7）。菱形在格座標中是以池格中心為中心、半徑 POOL_ART_HALF(0.85) 的正方形，
 // 所以會往上下左右 4 個鄰格各蓋進約 0.35 格（斜角環格只有角落被蓋到）。
@@ -1286,8 +1355,10 @@ function coverEntryPossible(gx, gy, selfPool, P, D) {
 }
 // 回傳 Map<池格 key, {x,y}|null>；null = 沒有任何合格覆蓋格（該池視為 crowded，客人改用 poolAccessTile 的斜角退路）。
 // 以 池/裝飾 位置的雜湊快取；地形(解鎖)變動時呼叫 invalidatePoolEntries()。
-let entryCache = null, entrySig = 0;
-function invalidatePoolEntries() { entryCache = null; }
+let entryCache = null, entrySig = 0, bfsBase = null;
+// v1.0.70：layoutEpoch 在任何 池/裝飾/地形 變動（invalidatePoolEntries / invalidateRoutes）時遞增；placementValid 的進出格檢查依 epoch 記憶化。
+let layoutEpoch = 0, accessMemo = new Map(), accessMemoEpoch = -1, accessObjIds = new WeakMap(), accessObjSeq = 0;
+function invalidatePoolEntries() { entryCache = null; layoutEpoch++; }
 function poolEntries(P, D) {
     let n = gridSize, sig = (P.length * 7919 + D.length) | 0;
     for (let i = 0; i < P.length; i++) sig = (sig * 31 + P[i].gridX * 1009 + P[i].gridY) | 0;
@@ -1308,28 +1379,43 @@ function poolEntries(P, D) {
     });
     let chosen = new Map();
     P.forEach(function(p) { let l = cand.get(pk(p)); chosen.set(pk(p), l.length ? l[0] : null); }); // 先假設各池取偏好第一個，再逐池用可達性修正
+    // v1.0.70 效能：格子的「與覆蓋層無關」封鎖狀態以 stamp 陣列惰性快取（0 可走 / 1 擋住 / 2 可走但為某池覆蓋格，需逐池判斷）；BFS 全用整數陣列，結果與舊版逐格相同。
+    if (!bfsBase || bfsBase.n !== n) bfsBase = { n: n, stamp: new Int32Array(n * n), val: new Uint8Array(n * n), vis: new Int32Array(n * n), visGen: 0, gen: 0, q: new Int32Array(1024) };
+    let B = bfsBase, gen = ++B.gen;
+    if (gen > 2000000000) { B.stamp.fill(0); B.gen = gen = 1; }
+    let baseBlk = function(x, y) { // 呼叫端保證 x,y 在地圖內
+        let k = y * n + x;
+        if (B.stamp[k] === gen) return B.val[k];
+        let v;
+        if (!standable(x, y)) v = 1;
+        else { let d = decorAt.get(k); v = (d && (d.isWall || d.itemId !== 'path')) || poolKeys.has(k) ? 1 : (owners.has(k) ? 2 : 0); }
+        B.stamp[k] = gen; B.val[k] = v; return v;
+    };
     let blockedAt = function(x, y, ovKey, ovEntry) {
-        if (!standable(x, y)) return true;
-        let k = y * n + x, d = decorAt.get(k);
-        if (d && (d.isWall || d.itemId !== 'path')) return true;
-        if (poolKeys.has(k)) return true;
-        let o = owners.get(k);
-        if (o) for (let i = 0; i < o.length; i++) { let e = o[i] === ovKey ? ovEntry : chosen.get(o[i]); if (!e || e.x !== x || e.y !== y) return true; }
+        if (x < 0 || y < 0 || x >= n || y >= n) return true;
+        let v = baseBlk(x, y);
+        if (v !== 2) return v === 1;
+        let o = owners.get(y * n + x);
+        for (let i = 0; i < o.length; i++) { let e = o[i] === ovKey ? ovEntry : chosen.get(o[i]); if (!e || e.x !== x || e.y !== y) return true; }
         return false;
     };
     let compSize = function(c, key) {
-        let seen = new Set([c.y * n + c.x]), q = [c], head = 0, CAP = 400;
-        while (head < q.length && seen.size < CAP) {
-            let cur = q[head++];
+        let vis = B.vis, q = B.q, tag = ++B.visGen, head = 0, tail = 0, size = 1, CAP = 400;
+        if (tag > 2000000000) { vis.fill(0); B.visGen = tag = 1; }
+        vis[c.y * n + c.x] = tag; q[tail++] = c.x; q[tail++] = c.y;
+        while (head < tail && size < CAP) {
+            let cx = q[head++], cy = q[head++];
             for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
                 if (!dx && !dy) continue;
-                let nx = cur.x + dx, ny = cur.y + dy, nk = ny * n + nx;
-                if (nx < 0 || ny < 0 || nx >= n || ny >= n || seen.has(nk) || blockedAt(nx, ny, key, c)) continue;
-                if (dx && dy && (blockedAt(cur.x, ny, key, c) || blockedAt(nx, cur.y, key, c))) continue; // 與 findGuestPath 相同：斜走需兩側正交格可走
-                seen.add(nk); q.push({ x: nx, y: ny });
+                let nx = cx + dx, ny = cy + dy;
+                if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
+                let nk = ny * n + nx;
+                if (vis[nk] === tag || blockedAt(nx, ny, key, c)) continue;
+                if (dx && dy && (blockedAt(cx, ny, key, c) || blockedAt(nx, cy, key, c))) continue; // 與 findGuestPath 相同：斜走需兩側正交格可走
+                vis[nk] = tag; size++; q[tail++] = nx; q[tail++] = ny;
             }
         }
-        return seen.size;
+        return size;
     };
     P.forEach(function(p) {
         let key = pk(p), l = cand.get(key);
@@ -1363,6 +1449,11 @@ function poolAccessTile(pool, ctx) {
     return null;
 }
 // POOLCOVER_END
+// v1.0.70：螢幕點 (px,py) 是否在池格 (gx,gy) 的水面菱形內（格座標中以池格中心為中心、半徑 POOL_ART_HALF+0.15 的正方形；容許泡湯搖擺）。離場滑動的起點檢查用。
+function inPoolDiamond(px, py, gx, gy, offX, offY, hw, hh) {
+    let cx = offX + (gx - gy) * hw, cy = offY + (gx + gy) * hh + GUEST_FOOT_Y;
+    return (Math.abs(px - cx) / hw + Math.abs(py - cy) / hh) / 2 <= POOL_ART_HALF + 0.15;
+}
 // v1.0.69：泡湯位置表（水面菱形內的相對座標：x = 池圖半寬比例、y = 池圖半高比例；0,0 = 水面中心），第一隻在中央、之後左右/前後錯開
 const BATH_SLOTS = [[0, 0.1], [-0.26, -0.1], [0.26, -0.1], [-0.16, 0.25], [0.16, 0.25], [0, -0.32], [0, 0.45]];
 const BATH_W_FRAC = 0.47; // 泡湯者身寬 / 池圖寬
@@ -1402,7 +1493,7 @@ function migrateSpacingInner(res) {
     let settled = [];
     order.forEach(function(p) {
         if (!p.crowded && spacingConflict(p.gridX, p.gridY, p, settled, decors)) {
-            let spot = findSpot(p.gridX, p.gridY, function(x, y) { return placementValidIn(x, y, 'pool', p, null, pools, decors) && coverEntryPossible(x, y, p, pools, decors); }); // 對照「所有」其他溫泉的目前位置（已定案/未處理/crowded），搬移不會對任何溫泉造成新違規
+            let spot = findSpot(p.gridX, p.gridY, function(x, y) { return placementValidIn(x, y, 'pool', p, null, pools, decors) && coverEntryPossible(x, y, p, pools, decors) && accessKeptAfter({ pool: p, toX: x, toY: y }); }); // 對照「所有」其他溫泉的目前位置（已定案/未處理/crowded），搬移不會對任何溫泉造成新違規
             if (spot) {
                 let fx = p.gridX, fy = p.gridY, st = mapData[fy][fx].status;
                 let dup = pools.some(function(q) { return q !== p && q.gridX === fx && q.gridY === fy; }); // 舊存檔兩池疊同格：留給另一座
@@ -1415,7 +1506,7 @@ function migrateSpacingInner(res) {
     });
     decors.slice().forEach(function(d) {
         if (d.crowded || !(decorInRing(d, pools) || decorOnCover(d, pools))) return;
-        let spot = findSpot(d.gx, d.gy, function(x, y) { return placementValidIn(x, y, 'decor', d, null, pools, decors); });
+        let spot = findSpot(d.gx, d.gy, function(x, y) { return placementValidIn(x, y, 'decor', d, null, pools, decors) && accessKeptAfter({ decor: { obj: d, gx: x, gy: y, itemId: d.itemId, isWall: d.isWall } }); });
         if (spot) {
             let fx = d.gx, fy = d.gy;
             d.gx = spot.x; d.gy = spot.y;
@@ -3080,12 +3171,14 @@ function create() {
     function pickHeld(kind, obj, gx, gy) {
         if (kind === 'pool') stopConstructionFx(obj); // 工人動畫的座標是絕對值：拿起時先收掉，放下後在新位置重建
         held = { kind, obj, ox: gx, oy: gy, cx: gx, cy: gy, valid: true };
+        if (kind === 'pool') obj.moving = true; // v1.0.70：預覽期間延後泡湯結束的離場
         applyHeldTint(); hShow('hud-move', true);
     }
     // 結束拿起狀態（不改邏輯座標）。顯示位置必須在呼叫前已放到最終位置。
     function releaseHeld() {
         let h = held; if (!h) return;
         clearHeldTint(); held = null; hShow('hud-move', false);
+        if (h.kind === 'pool') h.obj.moving = false;
         if (h.kind === 'pool' && pools.indexOf(h.obj) >= 0) { stopConstructionFx(h.obj); if (h.obj.state === 'building') startConstructionFx(h.obj); }
     }
     function cancelHeld() {
@@ -3135,7 +3228,7 @@ function create() {
     }
     // 拿起期間物件被拆除（排隊中的拆除完成）→ 靜靜放開
     selfRef.checkHeldAlive = function() {
-        if (held && (held.kind === 'pool' ? pools.indexOf(held.obj) : decors.indexOf(held.obj)) < 0) { held = null; hShow('hud-move', false); }
+        if (held && (held.kind === 'pool' ? pools.indexOf(held.obj) : decors.indexOf(held.obj)) < 0) { if (held.kind === 'pool') held.obj.moving = false; held = null; hShow('hud-move', false); }
     };
     function hoverFrom(p) {
         let isoX = (p.worldX - offsetX) / halfWidth, isoY = (p.worldY - offsetY) / halfHeight;
@@ -3618,7 +3711,10 @@ function create() {
                 });
                 selfRef.tweens.add({
                     targets: waterImg, alpha: 0.9, duration: 8000, // 計時用：泡湯 8 秒後離場
-                    onComplete: function() {
+                    onComplete: function onBathEnd() {
+                        // v1.0.70：池正被拿起預覽時，泡湯者跟著預覽位置走——離場延後到放下/取消（座標回到正式格）後再做，絕不從預覽位置直接補間回舊入口
+                        if (targetPool.moving && pools.indexOf(targetPool) >= 0) { selfRef.tweens.add({ targets: waterImg, alpha: 0.9, duration: 250, onComplete: onBathEnd }); return; }
+                        const waterX = waterImg.x, waterCY = waterImg.y - 1; // 水面中心（cleanBath 會銷毀 waterImg；yokai.y 含身體偏移，不拿來判斷）
                         cleanBath();
                         if (affectionBubble && affectionBubble.active) { affectionBubble.destroy(); affectionBubble = null; }
                         targetPool.occupants--; 
@@ -3660,6 +3756,8 @@ function create() {
                         try {
                             let acc = poolAccessTile(targetPool);
                             if (!acc || !yokai.active) { fadeAway(false); return; }
+                            // v1.0.70：滑出的起點必須在本池正式格的水面菱形內，否則（預覽殘留等）原地淡出，不補間穿越其他池
+                            if (!inPoolDiamond(waterX, waterCY, targetPool.gridX, targetPool.gridY, offsetX, offsetY, halfWidth, halfHeight)) { fadeAway(false); return; }
                             let A = tileToScreen(acc);
                             selfRef.tweens.add({ targets: yokai, x: A.x, y: A.y, duration: 380, ease: 'Sine.easeInOut',
                                 onUpdate: () => yokai.setDepth(Math.max(0, (yokai.y - GUEST_FOOT_Y - offsetY) / halfHeight) + WALK_DEPTH_OFF),
