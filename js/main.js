@@ -725,7 +725,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.63`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.64`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -1023,7 +1023,8 @@ const PX_SPRITES = [
     'pool_lv1','pool_lv2','pool_lv3','pool_lv4','pool_lv5',
     'tile_grass1','tile_grass2','tile_sand','tile_shallow','tile_ocean','tile_river','tile_waterfall','tile_mountain',
     'mt_r1','mt_r2','mt_r3','mt_s1','mt_s2','mt_m1','mt_m2','mt_l1','mt_l2','wf_cascade','wf_cliff','wave_glint',
-    'npc_patrol','npc_sweep','construct_site','worker_tanuki','worker_kappa'
+    'npc_patrol','npc_sweep','construct_site','worker_tanuki','worker_kappa',
+    'worker_tanuki_up','worker_tanuki_down','worker_kappa_up','worker_kappa_down'
 ];
 for (let i = 0; i < 10; i++) PX_SPRITES.push('yk_' + i, 'yk_' + i + '_bath');
 // 所有世界貼圖以 2x 解析度繪製，顯示時乘 1/ART_RES；版面（64x32 格、深度、位置）不變
@@ -1047,48 +1048,149 @@ function constructFxPuff(x, y) {
         selfRef.tweens.add({ targets: c, x: c.x + (Math.random() - 0.5) * 16, y: c.y - 3 - Math.random() * 5, scale: 2.2, alpha: 0, duration: 450 + Math.random() * 200, onComplete: () => c.destroy() });
     }
 }
-function constructFxText(x, y) {
-    let tx = selfRef.add.text(x, y, Math.random() < 0.5 ? 'トントン' : '✦', { fontSize: '11px', fill: '#ffe9a8', fontStyle: 'bold', stroke: '#1a0f08', strokeThickness: 3 }).setOrigin(0.5).setDepth(1002);
+function constructFxText(x, y, label) {
+    let tx = selfRef.add.text(x, y, label || 'トントン', { fontSize: '11px', fill: '#ffe9a8', fontStyle: 'bold', stroke: '#1a0f08', strokeThickness: 3 }).setOrigin(0.5).setDepth(1002);
     tx.setShadow(0, 1, '#000000', 3, true, true);
     selfRef.tweens.add({ targets: tx, y: y - 14, alpha: 0, duration: 800, onComplete: () => tx.destroy() });
 }
+// v1.0.64：木屑（幾個小褐色矩形，向外飛出並落下、淡出、結束即銷毀）
+function constructFxChips(fx, x, y, dir) {
+    for (let i = 0; i < 4; i++) {
+        let c = selfRef.add.rectangle(x, y - 2, 2 + Math.random() * 1.5, 1.5, Math.random() < 0.5 ? 0x9b6a3a : 0x6e4a26).setDepth(1002).setAngle(Math.random() * 90);
+        fx.objs.push(c);
+        selfRef.tweens.add({ targets: c, x: x + dir * (3 + Math.random() * 11) + (Math.random() - 0.5) * 4, y: y + 4 + Math.random() * 6, angle: c.angle + 120 * (Math.random() - 0.5), alpha: 0, duration: 380 + Math.random() * 220, ease: 'Cubic.easeIn', onComplete: () => { constructFxDrop(fx, c); c.destroy(); } });
+    }
+}
+// 暫態物件完成後從 fx.objs 移除（避免長時間施工時陣列無限成長）
+function constructFxDrop(fx, o) { let i = fx.objs.indexOf(o); if (i >= 0) fx.objs.splice(i, 1); }
+// v1.0.64：工人兩格影格（up / down）換圖敲擊；缺圖時退回舊的單張旋轉動畫
 function startConstructionFx(pool) {
     try {
         if (!selfRef || !pool || pool.workers) return;
         if (!selfRef.textures.exists('px_worker_tanuki') || !selfRef.textures.exists('px_worker_kappa')) return;
         let W = constructSiteWidth(pool.level), cx = pool.screenX, cy = pool.screenY + 16;
         let fx = pool.workers = { objs: [], tweens: [], timers: [], strikes: 0 };
-        [['px_worker_tanuki', -1, 0], ['px_worker_kappa', 1, 1]].forEach(([key, side, idx]) => {
-            let w = selfRef.add.image(cx + side * W * WORKER_OFF_X, cy + W * WORKER_OFF_Y, key).setOrigin(0.5, 1).setScale(ART_S * 0.6).setDepth(pool.depthLevel + 0.15);
-            let baseY = w.y;
+        const rnd = (a, b) => a + Math.random() * (b - a), rndI = (a, b) => Math.floor(rnd(a, b + 1));
+        const SC = ART_S * 0.6;
+        // 追蹤用工具：完成旗標讓陣列可修剪；所有 callback 檢查 pool.workers 與物件存活
+        const track = (arr, o) => { arr.push(o); if (arr.length > 24) { let keep = arr.filter(t => t && !t.__done); arr.length = 0; keep.forEach(t => arr.push(t)); } return o; };
+        const tw = cfg => { let cb = cfg.onComplete, t; cfg.onComplete = () => { t.__done = true; if (cb) cb(); }; t = selfRef.tweens.add(cfg); return track(fx.tweens, t); };
+        const after = (ms, fn) => { let t = selfRef.time.delayedCall(ms, () => { t.__done = true; if (pool.workers === fx) { try { fn(); } catch (e) {} } }); return track(fx.timers, t); };
+        const defs = [
+            { name: 'tanuki', side: -1, idx: 0, mx: 15, my: 18, dir: [0.894, 0.447] },
+            { name: 'kappa', side: 1, idx: 1, mx: -24, my: 26, dir: [0.894, -0.447] }
+        ];
+        defs.forEach(({ name, side, idx, mx, my, dir }) => {
+            let key = 'px_worker_' + name, upK = key + '_up', dnK = key + '_down';
+            let homeX = cx + side * W * WORKER_OFF_X, homeY = cy + W * WORKER_OFF_Y;
+            let w = selfRef.add.image(homeX, homeY, key).setOrigin(0.5, 1).setScale(SC).setDepth(pool.depthLevel + 0.15);
             fx.objs.push(w);
-            fx.tweens.push(selfRef.tweens.add({ targets: w, y: baseY - 2, duration: 175, yoyo: true, repeat: -1, delay: idx * 90 }));
-            let swing = () => {
-                if (!pool.workers || !w.active) return;
-                let t1 = selfRef.tweens.add({ targets: w, angle: -18, duration: 160, ease: 'Sine.easeOut', onComplete: () => {
+            if (!(selfRef.textures.exists(upK) && selfRef.textures.exists(dnK))) {
+                // ---- 舊路徑：單張旋轉 ----
+                let baseY = w.y;
+                tw({ targets: w, y: baseY - 2, duration: 175, yoyo: true, repeat: -1, delay: idx * 90 });
+                let swing = () => {
                     if (!pool.workers || !w.active) return;
-                    let t2 = selfRef.tweens.add({ targets: w, angle: 10, duration: 70, ease: 'Quad.easeIn', onComplete: () => {
-                        try { strike(); } catch (e) {}
+                    tw({ targets: w, angle: -18, duration: 160, ease: 'Sine.easeOut', onComplete: () => {
                         if (!pool.workers || !w.active) return;
-                        let t3 = selfRef.tweens.add({ targets: w, angle: 0, duration: 120, onComplete: () => {
-                            if (!pool.workers) return;
-                            fx.timers.push(selfRef.time.delayedCall(80 + Math.random() * 400, swing));
+                        tw({ targets: w, angle: 10, duration: 70, ease: 'Quad.easeIn', onComplete: () => {
+                            try { oldStrike(); } catch (e) {}
+                            if (!pool.workers || !w.active) return;
+                            tw({ targets: w, angle: 0, duration: 120, onComplete: () => {
+                                if (!pool.workers || !w.active) return;
+                                after(80 + Math.random() * 400, swing);
+                            } });
                         } });
-                        fx.tweens.push(t3);
                     } });
-                    fx.tweens.push(t2);
+                };
+                let oldStrike = () => {
+                    if (!userSettings.vfx || !pool.workers) return;
+                    fx.strikes++;
+                    let px = w.x - side * 8, py = w.y - 6;
+                    if (Math.random() < 0.4) constructFxPuff(px, py);
+                    if (Math.random() < 0.25) constructFxText(px, py - 8);
+                };
+                after(idx * 250 + Math.random() * 200, swing);
+                return;
+            }
+            // ---- 影格換圖路徑 ----
+            w.setTexture(upK);
+            let alive = () => pool.workers === fx && w.active;
+            let ang = a => side * a;               // 正值＝遠離工地的傾斜（tanuki 在左→負角、kappa 在右→正角）
+            let t = 0;                              // 沿圍籬線偏移（world px，限 ±16）
+            let posX = () => homeX + dir[0] * t, posY = () => homeY + dir[1] * t;
+            let strikes = 0, nextBreak = rndI(3, 6), nextAct = rndI(4, 7);
+            let strikePoint = () => [w.x + mx * SC, w.y - my * SC];
+            let impact = () => {
+                if (!userSettings.vfx) return;
+                let [sx, sy] = strikePoint();
+                if (Math.random() < 0.75) constructFxPuff(sx, sy);
+                if (Math.random() < 0.35) constructFxChips(fx, sx, sy, Math.sign(mx) || 1);
+                if (Math.random() < 0.22) constructFxText(sx, sy - 8, 'トントン');
+            };
+            // 走路（含小跳），可選手上搬的木板
+            let walkTo = (tx, ty, dur, plank, done) => {
+                let sx = w.x, sy = w.y, hops = Math.max(1, Math.round(dur / 150)), o = { p: 0 };
+                w.setTexture(upK);
+                tw({ targets: o, p: 1, duration: dur, ease: 'Linear',
+                    onUpdate: () => {
+                        if (!alive()) return;
+                        w.setPosition(sx + (tx - sx) * o.p, sy + (ty - sy) * o.p - Math.abs(Math.sin(o.p * Math.PI * hops)) * 2);
+                        if (plank && plank.active) plank.setPosition(w.x, w.y - 33);
+                    },
+                    onComplete: () => { if (!alive()) return; w.setPosition(tx, ty); if (plank && plank.active) plank.setPosition(tx, ty - 33); done(); } });
+            };
+            let breather = () => {
+                if (!alive()) return;
+                let dur = rnd(600, 1600);
+                w.setTexture(Math.random() < 0.6 ? upK : dnK);
+                tw({ targets: w, angle: 0, duration: 120 });
+                let bob = tw({ targets: w, y: w.y - 1.2, duration: 300, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+                after(dur, () => { if (bob && bob.stop) bob.stop(); bob.__done = true; w.y = posY(); cycle(); });
+            };
+            let doWalk = () => {
+                let nt = Math.abs(t) > 3 && Math.random() < 0.6 ? 0 : Math.max(-16, Math.min(16, t + (Math.random() < 0.5 ? -1 : 1) * rnd(6, 14)));
+                if (Math.abs(nt - t) < 3) nt = t > 0 ? t - 8 : t + 8;
+                t = Math.max(-16, Math.min(16, nt));
+                walkTo(posX(), posY(), Math.max(220, Math.hypot(posX() - w.x, posY() - w.y) * 30 + 200), null, () => { w.setAngle(0); cycle(); });
+            };
+            let doPlank = () => {
+                let plank = selfRef.add.rectangle(w.x, w.y - 33, 12, 3, 0xb07a3e).setStrokeStyle(1, 0x5a3a1c).setDepth(pool.depthLevel + 0.2);
+                fx.objs.push(plank);
+                w.setAngle(0);
+                let ox = w.x, oy = w.y, tx = ox - side * rnd(5, 9), ty = oy - rnd(2, 4);
+                walkTo(tx, ty, rndI(300, 420), plank, () => {
+                    if (!alive()) return;
+                    tw({ targets: plank, y: plank.y + 12, angle: rnd(-25, 25), alpha: 0, duration: 380, ease: 'Quad.easeIn', onComplete: () => { constructFxDrop(fx, plank); plank.destroy(); } });
+                    after(180, () => walkTo(ox, oy, rndI(300, 420), null, cycle));
+                });
+            };
+            let afterStrike = () => {
+                if (!alive()) return;
+                strikes++; fx.strikes++;
+                if (strikes >= nextBreak) { nextBreak = strikes + rndI(3, 6); return breather(); }
+                if (strikes >= nextAct) { nextAct = strikes + rndI(4, 7); return Math.random() < 0.5 ? doWalk() : doPlank(); }
+                cycle();
+            };
+            let cycle = () => {
+                if (!alive()) return;
+                let by = posY(), bx = posX();
+                w.setTexture(upK);
+                // 舉槌：向後仰 + 微升
+                tw({ targets: w, angle: ang(rnd(3, 5)), y: by - 1.5, duration: rnd(220, 320), ease: 'Sine.easeOut', onComplete: () => {
+                    if (!alive()) return;
+                    // 重擊：換 down 影格，快速前傾 + 擠壓 + 工人自身小震動（不震鏡頭）
+                    w.setTexture(dnK);
+                    tw({ targets: w, angle: -ang(rnd(4, 6)), y: by, duration: rnd(60, 80), ease: 'Quad.easeIn', onComplete: () => {
+                        if (!alive()) return;
+                        impact();
+                        tw({ targets: w, x: bx + (Math.random() < 0.5 ? 1 : -1), duration: 28, yoyo: true, repeat: 2, onComplete: () => { if (w.active) w.x = bx; } });
+                        tw({ targets: w, scaleY: SC * 0.92, scaleX: SC * 1.06, duration: 60, yoyo: true, onComplete: () => { if (w.active) w.setScale(SC); } });
+                        after(rnd(120, 200), () => { w.setTexture(upK); tw({ targets: w, angle: 0, duration: 90 }); afterStrike(); });
+                    } });
                 } });
-                fx.tweens.push(t1);
-                if (fx.tweens.length > 12) fx.tweens = fx.tweens.filter(t => t.isPlaying && t.isPlaying());
             };
-            let strike = () => {
-                if (!userSettings.vfx || !pool.workers) return;
-                fx.strikes++;
-                let px = w.x - side * 8, py = w.y - 6;
-                if (Math.random() < 0.4) constructFxPuff(px, py);
-                if (Math.random() < 0.25) constructFxText(px, py - 8);
-            };
-            fx.timers.push(selfRef.time.delayedCall(idx * 250 + Math.random() * 200, swing));
+            after(idx * 250 + Math.random() * 300, cycle);
         });
     } catch (e) { /* 特效失敗不影響遊戲 */ }
 }
@@ -1099,7 +1201,8 @@ function stopConstructionFx(pool) {
         pool.workers = null;
         fx.timers.forEach(t => t && t.remove && t.remove(false));
         fx.tweens.forEach(t => t && t.stop && t.stop());
-        fx.objs.forEach(o => { if (selfRef) selfRef.tweens.killTweensOf(o); o.destroy(); });
+        fx.objs.slice().forEach(o => { if (selfRef) selfRef.tweens.killTweensOf(o); o.destroy(); });
+        fx.objs.length = 0;
     } catch (e) {}
 }
 function texOr(scene, pxKey, fallbackKey) { return scene.textures.exists(pxKey) ? pxKey : fallbackKey; }
@@ -1171,9 +1274,9 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.63'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.64'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.63', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.64', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -1398,6 +1501,137 @@ function create() {
         });
     }
 
+
+    // --- [v1.0.64 自然行走] 可走規則與 findPath/BFS 相同：unlocked、status 0/-1、無牆 ---
+    function tileWalkable(x, y, walls) {
+        if (x < 0 || x >= gridSize || y < 0 || y >= gridSize) return false;
+        let t = mapData[y][x];
+        return !!t && t.unlocked && (t.status === 0 || t.status === -1) && !walls.has(y * gridSize + x);
+    }
+    // 精確線段 vs 格網（supercover）：回傳線段（螢幕座標）碰到的每一格是否都可走。
+    // 格 (gx,gy) 佔 [gx-0.5,gx+0.5]²；經過格角時四周的格都算碰到；端點格（ends）視為可走。
+    const SEG_EPS = 1e-6;
+    function segmentWalkable(sax, say, sbx, sby, walls, ends) {
+        let toGrid = (sx, sy) => { let a = (sx - offsetX) / halfWidth, b = (sy + 5 - offsetY) / halfHeight; return [(a + b) / 2 + 0.5, (b - a) / 2 + 0.5]; };
+        let [u0, v0] = toGrid(sax, say), [u1, v1] = toGrid(sbx, sby);
+        let du = u1 - u0, dv = v1 - v0;
+        let cellOk = (gx, gy) => (ends && ((gx === ends[0] && gy === ends[1]) || (gx === ends[2] && gy === ends[3]))) || tileWalkable(gx, gy, walls);
+        let ts = [0, 1];
+        let addCross = (p0, d) => {
+            if (Math.abs(d) < 1e-12) return;
+            let lo = Math.min(p0, p0 + d), hi = Math.max(p0, p0 + d);
+            for (let k = Math.ceil(lo); k <= hi; k++) { let t = (k - p0) / d; if (t > 0 && t < 1) ts.push(t); }
+        };
+        addCross(u0, du); addCross(v0, dv);
+        ts.sort((x, y) => x - y);
+        for (let i = 0; i < ts.length; i++) {
+            let t = ts[i], u = u0 + du * t, v = v0 + dv * t;
+            // 事件點：碰到的所有格（含角點四周）
+            let xs = [Math.floor(u - SEG_EPS), Math.floor(u + SEG_EPS)], ys = [Math.floor(v - SEG_EPS), Math.floor(v + SEG_EPS)];
+            for (let a = 0; a < 2; a++) { if (a && xs[1] === xs[0]) break; for (let b = 0; b < 2; b++) { if (b && ys[1] === ys[0]) break; if (!cellOk(xs[a], ys[b])) return false; } }
+            if (i + 1 < ts.length && ts[i + 1] - t > 1e-12) {
+                let tm = (t + ts[i + 1]) / 2;
+                if (!cellOk(Math.floor(u0 + du * tm), Math.floor(v0 + dv * tm))) return false;
+            }
+        }
+        return true;
+    }
+    function tileToScreen(t) { return { x: offsetX + (t.x - t.y) * halfWidth, y: offsetY + (t.x + t.y) * halfHeight - 5 }; }
+    function lineWalkable(ax, ay, bx, by, walls, ends) {
+        let A = tileToScreen({ x: ax, y: ay }), B = tileToScreen({ x: bx, y: by });
+        return segmentWalkable(A.x, A.y, B.x, B.y, walls, ends);
+    }
+    function polylineWalkable(pts, walls, ends) {
+        for (let k = 1; k < pts.length; k++) if (!segmentWalkable(pts[k - 1].x, pts[k - 1].y, pts[k].x, pts[k].y, walls, ends)) return false;
+        return true;
+    }
+    // 路徑（格）→ 螢幕折線：拉直（精確線段檢查）→ Catmull-Rom 平滑（每個樣本段都精確驗證，否則該段退回直線）→ 全線再驗，失敗退回逐格中心路線。
+    function buildGuestRoute(tilePath, walls) {
+        let n = tilePath.length;
+        if (n < 2) return null;
+        let last = tilePath[n - 1], first = tilePath[0];
+        let ends = [first.x, first.y, last.x, last.y];
+        let finish = pts => {
+            let cum = [0];
+            for (let k = 1; k < pts.length; k++) cum.push(cum[k - 1] + Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y));
+            if (!(cum[cum.length - 1] > 0)) return null;
+            return { pts, cum, total: cum[cum.length - 1] };
+        };
+        // 後備：逐格中心；對角步若兩側正交格皆可走才直走，否則繞可走的正交角
+        let tileRoute = () => {
+            let seq = [tilePath[0]];
+            for (let k = 1; k < n; k++) {
+                let a = seq[seq.length - 1], b = tilePath[k];
+                if (a.x !== b.x && a.y !== b.y) {
+                    let c1 = { x: b.x, y: a.y }, c2 = { x: a.x, y: b.y };
+                    let ok = c => (ends && ((c.x === ends[0] && c.y === ends[1]) || (c.x === ends[2] && c.y === ends[3]))) || tileWalkable(c.x, c.y, walls);
+                    if (!(ok(c1) && ok(c2))) seq.push(ok(c1) ? c1 : c2);
+                }
+                seq.push(b);
+            }
+            let pts = seq.map(tileToScreen);
+            return polylineWalkable(pts, walls, ends) ? finish(pts) : null;
+        };
+        let wp = [first], i = 0;
+        while (i < n - 1) {
+            let j = Math.min(n - 1, i + 40);
+            while (j > i + 1 && !lineWalkable(tilePath[i].x, tilePath[i].y, tilePath[j].x, tilePath[j].y, walls, ends)) j--;
+            wp.push(tilePath[j]); i = j;
+        }
+        let sp = wp.map(tileToScreen);
+        let pts = [{ x: sp[0].x, y: sp[0].y }];
+        for (let k = 0; k < sp.length - 1; k++) {
+            let p0 = sp[Math.max(0, k - 1)], p1 = sp[k], p2 = sp[k + 1], p3 = sp[Math.min(sp.length - 1, k + 2)];
+            let len = Math.hypot(p2.x - p1.x, p2.y - p1.y), m = Math.max(1, Math.ceil(len / 6));
+            let seg = [], ok = sp.length > 2, prev = p1;
+            for (let q = 1; q <= m && ok; q++) {
+                let u = q / m, u2 = u * u, u3 = u2 * u;
+                let x = 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * u + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * u2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * u3);
+                let y = 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * u + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * u2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * u3);
+                if (q === m) { x = p2.x; y = p2.y; }
+                if (!segmentWalkable(prev.x, prev.y, x, y, walls, ends)) ok = false;
+                seg.push({ x, y }); prev = { x, y };
+            }
+            if (ok) seg.forEach(p => pts.push(p)); else pts.push({ x: p2.x, y: p2.y });
+        }
+        if (!polylineWalkable(pts, walls, ends)) {
+            pts = sp.map(p => ({ x: p.x, y: p.y }));        // 未平滑的拉直折線
+            if (!polylineWalkable(pts, walls, ends)) return tileRoute();
+        }
+        return finish(pts);
+    }
+    // 沿折線等速行走（弧長）。回傳 tween；失敗會 throw 由呼叫端退回舊行為。
+    // 各妖怪貼圖(yk_N)預設的螢幕朝向：左 0,1,5,9；右 3；近乎正面 2,4,6,7,8（視為朝左，往右走才翻）
+    const YK_FACE_RIGHT = { 3: true };
+    function ykFacesRight(tex) { let m = /^(?:px_)?yk_(\d+)/.exec(tex && tex.key || ''); return !!(m && YK_FACE_RIGHT[+m[1]]); } // 未知 → 朝左（維持舊行為）
+    function startGuestWalk(yokai, route, onDone) {
+        let speed = (35.78 / 0.35) * (0.92 + Math.random() * 0.16); // 與舊版每格 350ms 同標稱速度（px/秒），個體 ±8%
+        let ph = Math.random() * Math.PI * 2, wobAmp = 0.8 + Math.random() * 0.7, wobPh = Math.random() * Math.PI * 2;
+        let pts = route.pts, cum = route.cum, total = route.total, seg = 0, defaultFlip = yokai.flipX, facesRight = ykFacesRight(yokai.texture);
+        let st = { d: 0 };
+        return selfRef.tweens.add({
+            targets: st, d: total, duration: Math.max(60, total / speed * 1000), ease: 'Linear',
+            onUpdate: () => {
+                if (!yokai.active) return;
+                let d = st.d;
+                while (seg < pts.length - 2 && cum[seg + 1] < d) seg++;
+                let a = pts[seg], b = pts[seg + 1], sl = cum[seg + 1] - cum[seg], u = sl > 0 ? Math.min(1, Math.max(0, (d - cum[seg]) / sl)) : 1;
+                let x = a.x + (b.x - a.x) * u, y = a.y + (b.y - a.y) * u;
+                let dx = b.x - a.x;
+                if (dx > 0.05) yokai.setFlipX(facesRight ? defaultFlip : !defaultFlip); else if (dx < -0.05) yokai.setFlipX(facesRight ? !defaultFlip : defaultFlip); // 依貼圖預設朝向翻轉
+                let edge = Math.min(1, d / 12, (total - d) / 12); // 起終點收斂，確保精準抵達
+                let wob = Math.sin(d * 0.045 + wobPh) * wobAmp * edge;
+                let bob = Math.abs(Math.sin(d * 0.085 + ph)) * 3 * edge;
+                yokai.setPosition(x + wob, y - bob);
+                yokai.setDepth(Math.max(0, (y + 5 - offsetY) / halfHeight) + 0.1);
+            },
+            onComplete: () => {
+                if (yokai.active) { let e = pts[pts.length - 1]; yokai.setPosition(e.x, e.y); yokai.setFlipX(defaultFlip); } // 抵達：還原舊行為（不翻轉）
+                onDone();
+            }
+        });
+    }
+
     // Reverse BFS from the pool over the same walkable tiles findPath uses (unlocked, status 0/-1, no wall).
     // Returns the reached tile nearest the pool's island centre, with its path (start -> pool), or null.
     function clearSpawnFailCache() { pools.forEach(p => { p.spawnFailUntil = 0; }); }
@@ -1425,14 +1659,15 @@ function create() {
                 let score = Math.hypot(cx - icx, cy - icy) + (tile.status === 0 ? 0 : 1000);
                 if (score < bestScore) { bestScore = score; bestKey = key; }
             }
-            let ns = [[cx, cy - 1], [cx, cy + 1], [cx - 1, cy], [cx + 1, cy]];
-            for (let i = 0; i < 4; i++) {
+            let ns = [[cx, cy - 1], [cx, cy + 1], [cx - 1, cy], [cx + 1, cy], [cx - 1, cy - 1], [cx + 1, cy - 1], [cx - 1, cy + 1], [cx + 1, cy + 1]];
+            for (let i = 0; i < 8; i++) {
                 let nx = ns[i][0], ny = ns[i][1];
                 if (nx < 0 || nx >= gridSize || ny < 0 || ny >= gridSize) continue;
                 let nk = ny * gridSize + nx;
                 if (parent.has(nk)) continue;
-                let nt = mapData[ny][nx];
-                if (!nt.unlocked || (nt.status !== 0 && nt.status !== -1) || walls.has(nk)) continue;
+                if (!tileWalkable(nx, ny, walls)) continue;
+                // v1.0.64：斜向步伐需兩側正交格皆可走（不切角）
+                if (i >= 4 && (!tileWalkable(cx, ny, walls) || !tileWalkable(nx, cy, walls))) continue;
                 parent.set(nk, key);
                 queue.push(nk);
             }
@@ -2470,17 +2705,7 @@ function create() {
 
         if (dbEntry.id === 3) yokai.setAlpha(0.7);
 
-        let walkTweens = [];
-        for(let i = 1; i < pathIn.length; i++) {
-            let stepX = pathIn[i].x, stepY = pathIn[i].y;
-            walkTweens.push({ targets: yokai, x: offsetX+(stepX-stepY)*halfWidth, y: offsetY+(stepX+stepY)*halfHeight-5, duration: 350, ease: 'Linear', onStart: () => yokai.setDepth(stepX+stepY+0.1) });
-        }
-        // Guard: if pool is at spawn point path has only 1 step → walkTweens is empty → tweens.chain crashes on undefined[0]
-        if (walkTweens.length === 0) { walkTweens.push({ targets: yokai, duration: 50 }); }
-
-        selfRef.tweens.chain({
-            tweens: walkTweens,
-            onComplete: function() {
+        const onArrive = function() {
                 targetPool.reserved--; targetPool.occupants++;
                 
                 let affectionBubble = null;
@@ -2582,8 +2807,25 @@ function create() {
                         selfRef.tweens.add({ targets: yokai, x: startSx, y: startSy-100, alpha: 0, duration: 2000, onComplete: () => yokai.destroy() });
                     }
                 });
+        };
+        // v1.0.64：自然行走（對角 + 拉直 + Catmull-Rom + 等速）；任何失敗退回舊的逐格 tween 行為
+        let walked = false;
+        try {
+            let walls = new Set();
+            decors.forEach(d => { if (d.isWall) walls.add(d.gy * gridSize + d.gx); });
+            let route = buildGuestRoute(pathIn, walls);
+            if (route) { startGuestWalk(yokai, route, onArrive); walked = true; }
+        } catch (e) { walked = false; if (yokai.active) { let p0 = pathIn[0]; yokai.setPosition(offsetX + (p0.x - p0.y) * halfWidth, offsetY + (p0.x + p0.y) * halfHeight - 5); } }
+        if (!walked) {
+            let walkTweens = [];
+            for(let i = 1; i < pathIn.length; i++) {
+                let stepX = pathIn[i].x, stepY = pathIn[i].y;
+                walkTweens.push({ targets: yokai, x: offsetX+(stepX-stepY)*halfWidth, y: offsetY+(stepX+stepY)*halfHeight-5, duration: 350, ease: 'Linear', onStart: () => yokai.setDepth(stepX+stepY+0.1) });
             }
-        });
+            // Guard: if pool is at spawn point path has only 1 step → walkTweens is empty → tweens.chain crashes on undefined[0]
+            if (walkTweens.length === 0) { walkTweens.push({ targets: yokai, duration: 50 }); }
+            selfRef.tweens.chain({ tweens: walkTweens, onComplete: onArrive });
+        }
     }, loop: true });
 
     // 泡湯氛圍：蒸氣團 / ♨♥♪ 飄字 / 嘆息泡泡（物件池重用，數量有上限）
@@ -2746,7 +2988,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.63" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.64" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
