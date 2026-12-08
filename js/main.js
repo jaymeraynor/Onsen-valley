@@ -725,7 +725,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.61`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.62`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -1023,16 +1023,83 @@ const PX_SPRITES = [
     'pool_lv1','pool_lv2','pool_lv3','pool_lv4','pool_lv5',
     'tile_grass1','tile_grass2','tile_sand','tile_shallow','tile_ocean','tile_river','tile_waterfall','tile_mountain',
     'mt_r1','mt_r2','mt_r3','mt_s1','mt_s2','mt_m1','mt_m2','mt_l1','mt_l2','wf_cascade','wf_cliff','wave_glint',
-    'npc_patrol','npc_sweep'
+    'npc_patrol','npc_sweep','construct_site','worker_tanuki','worker_kappa'
 ];
 for (let i = 0; i < 10; i++) PX_SPRITES.push('yk_' + i, 'yk_' + i + '_bath');
 // 所有世界貼圖以 2x 解析度繪製，顯示時乘 1/ART_RES；版面（64x32 格、深度、位置）不變
 const ART_RES = 2;
 const ART_S = 1 / ART_RES;
 // 磚菱形左右頂點所在的貼圖像素列（2x 貼圖像素）
-const PX_CORNER_Y = { px_pool_lv1:35, px_pool_lv2:47, px_pool_lv3:38, px_pool_lv4:40, px_pool_lv5:46, px_tile_mountain:61 };
+const PX_CORNER_Y = { px_pool_lv1:35, px_pool_lv2:47, px_pool_lv3:38, px_pool_lv4:40, px_pool_lv5:46, px_tile_mountain:61, px_construct_site:116 };
 // 溫泉池顯示縮放：貼圖本身已含等級大小差異，只需 1/ART_RES
 const PX_POOL_SCALE = { 1:1, 2:1, 3:1, 4:1, 5:1 };
+// --- [v1.0.62 施工鷹架 & 工人妖怪] ---
+function constructSiteWidth(level) {
+    let k = 'px_pool_lv' + Math.min(5, Math.max(1, level || 1));
+    let w = (selfRef && selfRef.textures.exists(k)) ? selfRef.textures.get(k).getSourceImage().width : 128;
+    return w * ART_S;
+}
+function constructFxPuff(x, y) {
+    for (let i = 0; i < 4; i++) {
+        let c = selfRef.add.circle(x + (Math.random() - 0.5) * 6, y + (Math.random() - 0.5) * 3, 1.5 + Math.random() * 1.5, Math.random() < 0.5 ? 0xc9a574 : 0x8b6b45, 0.8).setDepth(1002);
+        selfRef.tweens.add({ targets: c, x: c.x + (Math.random() - 0.5) * 16, y: c.y - 3 - Math.random() * 5, scale: 2.2, alpha: 0, duration: 450 + Math.random() * 200, onComplete: () => c.destroy() });
+    }
+}
+function constructFxText(x, y) {
+    let tx = selfRef.add.text(x, y, Math.random() < 0.5 ? 'トントン' : '✦', { fontSize: '11px', fill: '#ffe9a8', fontStyle: 'bold', stroke: '#1a0f08', strokeThickness: 3 }).setOrigin(0.5).setDepth(1002);
+    tx.setShadow(0, 1, '#000000', 3, true, true);
+    selfRef.tweens.add({ targets: tx, y: y - 14, alpha: 0, duration: 800, onComplete: () => tx.destroy() });
+}
+function startConstructionFx(pool) {
+    try {
+        if (!selfRef || !pool || pool.workers) return;
+        if (!selfRef.textures.exists('px_worker_tanuki') || !selfRef.textures.exists('px_worker_kappa')) return;
+        let W = constructSiteWidth(pool.level), cx = pool.screenX, cy = pool.screenY + 16;
+        let fx = pool.workers = { objs: [], tweens: [], timers: [], strikes: 0 };
+        [['px_worker_tanuki', -1, 0], ['px_worker_kappa', 1, 1]].forEach(([key, side, idx]) => {
+            let w = selfRef.add.image(cx + side * W * 0.18, cy + W * 0.14, key).setOrigin(0.5, 1).setScale(ART_S * 0.6).setDepth(pool.depthLevel + 0.15);
+            let baseY = w.y;
+            fx.objs.push(w);
+            fx.tweens.push(selfRef.tweens.add({ targets: w, y: baseY - 2, duration: 175, yoyo: true, repeat: -1, delay: idx * 90 }));
+            let swing = () => {
+                if (!pool.workers || !w.active) return;
+                let t1 = selfRef.tweens.add({ targets: w, angle: -18, duration: 160, ease: 'Sine.easeOut', onComplete: () => {
+                    if (!pool.workers || !w.active) return;
+                    let t2 = selfRef.tweens.add({ targets: w, angle: 10, duration: 70, ease: 'Quad.easeIn', onComplete: () => {
+                        try { strike(); } catch (e) {}
+                        if (!pool.workers || !w.active) return;
+                        let t3 = selfRef.tweens.add({ targets: w, angle: 0, duration: 120, onComplete: () => {
+                            if (!pool.workers) return;
+                            fx.timers.push(selfRef.time.delayedCall(80 + Math.random() * 400, swing));
+                        } });
+                        fx.tweens.push(t3);
+                    } });
+                    fx.tweens.push(t2);
+                } });
+                fx.tweens.push(t1);
+                if (fx.tweens.length > 12) fx.tweens = fx.tweens.filter(t => t.isPlaying && t.isPlaying());
+            };
+            let strike = () => {
+                if (!userSettings.vfx || !pool.workers) return;
+                fx.strikes++;
+                let px = w.x - side * 8, py = w.y - 6;
+                if (Math.random() < 0.4) constructFxPuff(px, py);
+                if (Math.random() < 0.25) constructFxText(px, py - 8);
+            };
+            fx.timers.push(selfRef.time.delayedCall(idx * 250 + Math.random() * 200, swing));
+        });
+    } catch (e) { /* 特效失敗不影響遊戲 */ }
+}
+function stopConstructionFx(pool) {
+    try {
+        let fx = pool && pool.workers;
+        if (!fx) return;
+        pool.workers = null;
+        fx.timers.forEach(t => t && t.remove && t.remove(false));
+        fx.tweens.forEach(t => t && t.stop && t.stop());
+        fx.objs.forEach(o => { if (selfRef) selfRef.tweens.killTweensOf(o); o.destroy(); });
+    } catch (e) {}
+}
 function texOr(scene, pxKey, fallbackKey) { return scene.textures.exists(pxKey) ? pxKey : fallbackKey; }
 function hasPx(scene, pxKey) { return scene.textures.exists(pxKey); }
 // 把 Image 縮放到可放入 maxW x maxH（不放大）
@@ -1102,9 +1169,9 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.61'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.62'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.61', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.62', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -1456,6 +1523,7 @@ function create() {
                         pObj.emitter = selfRef.add.particles(sx, sy+6, 'steamTexture', { speed:{min:5,max:20}, angle:{min:250,max:290}, scale:{start:0.5,end:1.5}, alpha:{start:0.6,end:0}, lifespan:2500, frequency:400, blendMode:'ADD' }).setDepth(p.x+p.y+0.05);
                     }
                     pools.push(pObj);
+                    if (pObj.state === 'building') startConstructionFx(pObj);
                     // guests are gone after reload: resume queued work
                     if (pObj.state === 'waiting_upgrade') startUpgrade(pObj, pObj.nextLevel);
                     else if (pObj.state === 'waiting_demolish') executeDemolish(pObj);
@@ -2253,6 +2321,7 @@ function create() {
                     let lvlTxt = selfRef.add.text(sx, sy + 35, t('poolLv', 1), { fontSize: '14px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(clickGx+clickGy + 0.2).setVisible(false);
                     let tTxt = selfRef.add.text(sx, sy + 45, '', { fontSize: '13px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(clickGx+clickGy + 0.2);
                     pools.push({ gridX: clickGx, gridY: clickGy, screenX: sx, screenY: sy, depthLevel: clickGx+clickGy, occupants: 0, reserved: 0, maxOccupants: getCapacity(1), level: 1, state: 'building', buildEndTime: endTime, totalBuildTime: buildDuration, graphics: poolGraphics, barBg: pBar, barFill: pFill, lvlText: lvlTxt, timeText: tTxt });
+                    startConstructionFx(pools[pools.length - 1]);
                     showFloatingText(p.worldX, p.worldY, t('toastBuilding'), '#f39c12');
                 } else {
                     if (targetPool.occupants > 0 || targetPool.reserved > 0) { targetPool.state = 'waiting_upgrade'; targetPool.nextLevel = nextLevel; showFloatingText(p.worldX, p.worldY, t('toastUpgradeQueued'), '#f1c40f');
@@ -2280,6 +2349,14 @@ function create() {
         let pxKey = 'px_pool_lv' + pxLv;
         let usePx = hasPx(selfRef, pxKey);
         if (graphics.pxImg) graphics.pxImg.setVisible(false);
+        if (graphics.siteImg) graphics.siteImg.setVisible(false);
+        if ((state === 'building' || state === 'ready') && hasPx(selfRef, 'px_construct_site')) {
+            if (!graphics.siteImg) graphics.siteImg = selfRef.add.image(sx, sy + 16, 'px_construct_site').setDepth(graphics.depth);
+            let site = graphics.siteImg;
+            let wTex = hasPx(selfRef, pxKey) ? selfRef.textures.get(pxKey).getSourceImage().width : 128;
+            site.setTexture('px_construct_site').setOrigin(0.5, PX_CORNER_Y.px_construct_site / site.height).setScale((wTex / 150) * ART_S).setPosition(sx, sy + 16).setDepth(graphics.depth).setVisible(true);
+            return;
+        }
         if (usePx && state !== 'building' && state !== 'ready') {
             if (!graphics.pxImg) graphics.pxImg = selfRef.add.image(sx, sy + 16, pxKey).setDepth(graphics.depth);
             // 換貼圖時一併重設 origin 與縮放：origin 在磚底角，縮放後仍錨在同一點
@@ -2301,7 +2378,7 @@ function create() {
         let buildDuration = getBuildTime(nextLevel); let endTime = Date.now() + (buildDuration*1000);
         targetPool.level = nextLevel; targetPool.state = 'building'; targetPool.buildEndTime = endTime; targetPool.totalBuildTime = buildDuration; targetPool.maxOccupants = getCapacity(nextLevel);
         if(targetPool.emitter) targetPool.emitter.stop(); if(targetPool.lvlText) targetPool.lvlText.setVisible(false);
-        drawPool(targetPool.graphics, targetPool.screenX, targetPool.screenY, nextLevel, 'building'); 
+        drawPool(targetPool.graphics, targetPool.screenX, targetPool.screenY, nextLevel, 'building'); startConstructionFx(targetPool);
         targetPool.barBg.setVisible(true); targetPool.barFill.setVisible(true);
         if (!targetPool.timeText) targetPool.timeText = selfRef.add.text(targetPool.screenX, targetPool.screenY + 25, '', { fontSize: '13px', fill: '#fff', fontStyle: 'bold', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5).setDepth(targetPool.depthLevel + 0.2);
         targetPool.timeText.setVisible(true);
@@ -2311,7 +2388,8 @@ function create() {
 
     function executeDemolish(targetPool) {
         let refund = Math.floor(getCost(targetPool.level) * 0.4); score += refund; updateUI();
-        if(targetPool.graphics.pxImg) targetPool.graphics.pxImg.destroy(); targetPool.graphics.destroy(); targetPool.barBg.destroy(); targetPool.barFill.destroy(); 
+        stopConstructionFx(targetPool);
+        if(targetPool.graphics.pxImg) targetPool.graphics.pxImg.destroy(); if(targetPool.graphics.siteImg) targetPool.graphics.siteImg.destroy(); targetPool.graphics.destroy(); targetPool.barBg.destroy(); targetPool.barFill.destroy(); 
         if(targetPool.emitter) targetPool.emitter.destroy(); 
         if(targetPool.readyIcon) {
             selfRef.tweens.killTweensOf(targetPool.readyIcon); 
@@ -2666,7 +2744,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.61" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.62" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
@@ -3009,7 +3087,7 @@ function update(time) {
         if (p.state === 'building') {
             let timeLeft = (p.buildEndTime - now) / 1000;
             if (timeLeft <= 0) {
-                p.state = 'ready'; p.timeLeft = 0; p.barBg.setVisible(false); p.barFill.setVisible(false);
+                stopConstructionFx(p); p.state = 'ready'; p.timeLeft = 0; p.barBg.setVisible(false); p.barFill.setVisible(false);
                 if(p.timeText) p.timeText.setVisible(false);
                 if(!p.readyIcon || !p.readyIcon.active) {
                     p.readyIcon = selfRef.add.text(p.screenX, p.screenY - 30, '❗', { fontSize: '28px' }).setOrigin(0.5).setDepth(1001);
