@@ -1252,6 +1252,10 @@ function placementValid(gx, gy, kind, self, item) { return placementValidIn(gx, 
 // 回傳 { moves:[{kind,obj,fx,fy,tx,ty,st}], crowded:[obj…] }；搬移時：舊池格 status→0，新池格取得原 status（等級）。
 function migrateSpacing() {
     let res = { moves: [], crowded: [] };
+    try { return migrateSpacingInner(res); }
+    catch (e) { undoSpacingMigration(res); throw e; } // 中途出錯：資料還原後再丟出，不留半成品
+}
+function migrateSpacingInner(res) {
     let R = Math.min(gridSize, 12);
     let findSpot = function(x0, y0, ok) {
         for (let r = 1; r <= R; r++) {
@@ -1271,7 +1275,7 @@ function migrateSpacing() {
     let settled = [];
     order.forEach(function(p) {
         if (!p.crowded && spacingConflict(p.gridX, p.gridY, p, settled, decors)) {
-            let spot = findSpot(p.gridX, p.gridY, function(x, y) { return placementValidIn(x, y, 'pool', p, null, settled, decors); });
+            let spot = findSpot(p.gridX, p.gridY, function(x, y) { return placementValidIn(x, y, 'pool', p, null, pools, decors); }); // 對照「所有」其他溫泉的目前位置（已定案/未處理/crowded），搬移不會對任何溫泉造成新違規
             if (spot) {
                 let fx = p.gridX, fy = p.gridY, st = mapData[fy][fx].status;
                 let dup = pools.some(function(q) { return q !== p && q.gridX === fx && q.gridY === fy; }); // 舊存檔兩池疊同格：留給另一座
@@ -2026,7 +2030,7 @@ function create() {
     }
 
     // v1.0.68：版面版本（< 2 的舊存檔載入時做一次溫泉間距整理）；spacingPending = 尚待存檔確認的整理結果
-    let layoutVer = 0, spacingPending = null;
+    let layoutVer = 0, spacingPending = null, spacingFailed = false;
     function loadGameData() {
         let savedDataStr = localStorage.getItem(SAVE_KEY);
         if (savedDataStr) {
@@ -2134,8 +2138,19 @@ function create() {
                 // v1.0.68：舊存檔（layoutVer < 2）溫泉間距一次性整理——資料先改、貼圖再平移；旗標與存檔在 autoEnter 後的 finalizeSpacingMigration 確認
                 layoutVer = data.layoutVer || 0; spacingPending = null;
                 if (layoutVer < 2) {
-                    try { spacingPending = migrateSpacing(); applySpacingMoves(spacingPending.moves, false); }
-                    catch (e) { console.error('溫泉間距整理失敗', e); }
+                    let applied = [];
+                    try { spacingPending = migrateSpacing(); applySpacingMoves(spacingPending.moves, false, applied); }
+                    catch (e) {
+                        console.error('溫泉間距整理失敗，還原並於下次載入重試', e);
+                        spacingFailed = true;
+                        let res = spacingPending; spacingPending = null;
+                        if (res) {
+                            try { undoSpacingMigration(res); } catch (e2) { console.error(e2); }
+                            // 貼圖：只反向已套用的搬移（含擲出例外的那一筆，盡力還原）
+                            let done = res.moves.slice(0, Math.min(res.moves.length, applied.length + 1));
+                            try { applySpacingMoves(done, true); } catch (e3) { console.error(e3); }
+                        }
+                    }
                 }
                 return true;
             } catch (e) { console.error("存檔解析失敗", e); return false; }
@@ -2144,7 +2159,7 @@ function create() {
     }
 
     // v1.0.68：把整理結果套到貼圖（reverse=true 時反向，用於存檔失敗還原）。工地工人 tween 用絕對座標，所以先收再重建。
-    function applySpacingMoves(moves, reverse) {
+    function applySpacingMoves(moves, reverse, applied) {
         let list = reverse ? moves.slice().reverse() : moves;
         list.forEach(m => {
             let a = reverse ? { x: m.tx, y: m.ty } : { x: m.fx, y: m.fy }, b = reverse ? { x: m.fx, y: m.fy } : { x: m.tx, y: m.ty };
@@ -2153,12 +2168,13 @@ function create() {
                 relocatePool(m.obj, a.x, a.y, b.x, b.y);
                 if (m.obj.state === 'building') startConstructionFx(m.obj);
             } else relocateDecor(m.obj, a.x, a.y, b.x, b.y);
+            if (applied) applied.push(m);
         });
         if (moves.length) { tileViewDirty = true; invalidateRoutes(); }
     }
     // 進場後（isGameLoaded 為真，saveGameData 才會真的寫入）：旗標 + 新位置一起原子存檔；失敗 → 還原位置與貼圖，旗標不設，下次載入重試
     function finalizeSpacingMigration() {
-        if (layoutVer >= 2) return;
+        if (layoutVer >= 2 || spacingFailed) return; // 整理失敗：不存檔、不設旗標，下次載入重試
         let res = spacingPending; spacingPending = null;
         layoutVer = 2;
         let ok = false;
@@ -2196,11 +2212,11 @@ function create() {
     // 自動進入：載入完成後自動開始遊戲，不需玩家點擊
     function autoEnter() {
         isGameLoaded = true;
+        prepareOffline(); // 先入帳離線收益，再做遷移存檔，餘額與時間戳一起落盤
         finalizeSpacingMigration();
         updateUI();
         updateHTMLLang();
         let loginShown = checkDailyLogin();
-        prepareOffline();
         offlineReadyAt = performance.now() + 800;
         selfRef.time.addEvent({ delay: 300, loop: true, callback: tryShowOffline });
         // Show fixed HTML buttons now that game is ready
