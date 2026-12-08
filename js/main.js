@@ -1712,9 +1712,13 @@ function create() {
         return { x: Math.round((a + b) / 2), y: Math.round((b - a) / 2) };
     }
     // 路線被新建物擋住 → 從目前位置重新找路；找不到就讓客人離場（釋放預約），絕不穿過去
+    // ctx.exit（可選）：離場模式——目的地是固定的出口格；溫泉池格本身是允許的起點。否則目的地 = ctx.pool 所在格（允許終點）。
+    function guestEnds(ctx) { return [ctx.pool.gridX, ctx.pool.gridY, ctx.pool.gridX, ctx.pool.gridY]; }
     function repathGuest(yokai, cur, onDone, ctx) {
         let walls = guestBlockSet(), g = screenToTile(cur.x, cur.y), from = null, snapped = false;
+        let dest = ctx.exit || { x: ctx.pool.gridX, y: ctx.pool.gridY };
         if (tileWalkable(g.x, g.y, walls)) from = g;
+        else if (ctx.exit && poolFootprint(ctx.pool.gridX, ctx.pool.gridY, ctx.pool.level).some(c => c.x === g.x && c.y === g.y)) from = { x: ctx.pool.gridX, y: ctx.pool.gridY };
         else {
             snapped = true;
             for (let r = 1; r <= 3 && !from; r++) for (let dy = -r; dy <= r && !from; dy++) for (let dx = -r; dx <= r; dx++) {
@@ -1722,10 +1726,10 @@ function create() {
                 if (tileWalkable(g.x + dx, g.y + dy, walls)) { from = { x: g.x + dx, y: g.y + dy }; break; }
             }
         }
-        let path = from ? findGuestPath(from.x, from.y, ctx.pool.gridX, ctx.pool.gridY, walls) : null;
+        let path = from && (!ctx.exit || tileWalkable(dest.x, dest.y, walls)) ? findGuestPath(from.x, from.y, dest.x, dest.y, walls) : null;
         let route = path && path.length > 1 ? buildGuestRoute(path, walls) : null;
         if (!route) { if (ctx.onFail) ctx.onFail(); return; }
-        if (!snapped && segmentWalkable(cur.x, cur.y, route.pts[0].x, route.pts[0].y, walls, [from.x, from.y, from.x, from.y])) {
+        if (!snapped && segmentWalkable(cur.x, cur.y, route.pts[0].x, route.pts[0].y, walls, ctx.exit ? guestEnds(ctx) : [from.x, from.y, from.x, from.y])) {
             let pts = [{ x: cur.x, y: cur.y }].concat(route.pts), cum = [0];
             for (let k = 1; k < pts.length; k++) cum.push(cum[k - 1] + Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y));
             if (cum[cum.length - 1] > 0) route = { pts, cum, total: cum[cum.length - 1] };
@@ -1738,21 +1742,24 @@ function create() {
         let ph = Math.random() * Math.PI * 2, wobAmp = 0.8 + Math.random() * 0.7, wobPh = Math.random() * Math.PI * 2;
         let pts = route.pts, cum = route.cum, total = route.total, seg = 0, defaultFlip = yokai.flipX, facesRight = ykFacesRight(yokai.texture);
         let st = { d: 0 }, cancelled = false, epoch = routeEpoch, tw = null, endGx = ctx ? ctx.pool.gridX : 0, endGy = ctx ? ctx.pool.gridY : 0;
+        let lastX = pts[0].x, lastY = pts[0].y, lastSeg = 0; // 上一個「已接受」的位置/線段：路線重驗一律從這裡開始，在套用本幀移動之前
         tw = selfRef.tweens.add({
             targets: st, d: total, duration: Math.max(60, total / speed * 1000), ease: 'Linear',
             onUpdate: () => {
                 if (!yokai.active || cancelled) return;
+                // v1.0.66：先重驗再移動——從上次已接受的位置起算剩餘路線，只豁免溫泉池格；被擋就在原地重找路/離場，絕不踏進新擋住的格
+                if (ctx && epoch !== routeEpoch) {
+                    epoch = routeEpoch;
+                    let walls = guestBlockSet();
+                    let rest = [{ x: lastX, y: lastY }].concat(pts.slice(lastSeg + 1));
+                    let poolMoved = !ctx.exit && (ctx.pool.gridX !== endGx || ctx.pool.gridY !== endGy);
+                    if (poolMoved || !polylineWalkable(rest, walls, guestEnds(ctx))) { cancelled = true; if (tw) tw.stop(); repathGuest(yokai, { x: lastX, y: lastY }, onDone, ctx); return; }
+                }
                 let d = st.d;
                 while (seg < pts.length - 2 && cum[seg + 1] < d) seg++;
                 let a = pts[seg], b = pts[seg + 1], sl = cum[seg + 1] - cum[seg], u = sl > 0 ? Math.min(1, Math.max(0, (d - cum[seg]) / sl)) : 1;
                 let x = a.x + (b.x - a.x) * u, y = a.y + (b.y - a.y) * u;
-                if (ctx && epoch !== routeEpoch) {
-                    epoch = routeEpoch;
-                    let walls = guestBlockSet(), g = screenToTile(x, y);
-                    let rest = [{ x, y }].concat(pts.slice(seg + 1));
-                    if (ctx.pool.gridX !== endGx || ctx.pool.gridY !== endGy) { cancelled = true; if (tw) tw.stop(); repathGuest(yokai, { x, y }, onDone, ctx); return; } // v1.0.66：目標池被搬走 → 重新找路到新位置
-                    if (!polylineWalkable(rest, walls, [g.x, g.y, ctx.pool.gridX, ctx.pool.gridY])) { cancelled = true; if (tw) tw.stop(); repathGuest(yokai, { x, y }, onDone, ctx); return; }
-                }
+                lastX = x; lastY = y; lastSeg = seg;
                 let dx = b.x - a.x;
                 if (dx > 0.05) yokai.setFlipX(facesRight ? defaultFlip : !defaultFlip); else if (dx < -0.05) yokai.setFlipX(facesRight ? !defaultFlip : defaultFlip); // 依貼圖預設朝向翻轉
                 let edge = Math.min(1, d / 12, (total - d) / 12); // 起終點收斂，確保精準抵達
@@ -2059,8 +2066,8 @@ function create() {
     uiMode = this.add.text(-9999, -9999, '', { fontSize: '16px' }).setInteractive().setDepth(2000).setScrollFactor(0).setVisible(false);
     uiMode.on('pointerdown', () => {
         if(!isGameLoaded) return;
-        exitMoveMode();
-        isBuildMode = !isBuildMode;
+        if (isMoveMode) { exitMoveMode(); isBuildMode = true; } // v1.0.66：離開搬移 → 明確回到建造/升級模式（不切換，避免掉進拆除）
+        else isBuildMode = !isBuildMode;
         activeShopItem = null;
         hShow('hud-cancel', false);
         updateUI();
@@ -2359,9 +2366,10 @@ function create() {
     syncRealTime();
 
     function saveGameData(silent) {
-        if (!isGameLoaded) return;
+        if (!isGameLoaded) return false;
         if (!silent) hShow('hud-save', true);
-        let saveData = {
+        let saveData;
+        try { saveData = {
             tutorialStep: tutorialStep, lastSaveTime: (maxSeenTime = Math.max(maxSeenTime, Date.now())), maxSeenTime: maxSeenTime,
             score: score, premiumCoin: premiumCoin, playerLevel: playerLevel, playerExp: playerExp, questStats: questStats, currentQuest: currentQuest, ownedYokais: ownedYokais, unlockedIslands: unlockedIslands, mapSeed: mapSeed, terrainVersion: 2, terrainOverrides: terrainOverrides,
             lastLoginDate, loginStreak, lastFreeDrawDate, gachaPity,
@@ -2370,9 +2378,10 @@ function create() {
             pools: pools.map(p => ({ x: p.gridX, y: p.gridY, lvl: p.level, state: p.state, timeLeft: p.timeLeft, total: p.totalBuildTime, occ: p.occupants, res: p.reserved, nextLevel: p.nextLevel, max: p.maxOccupants })),
             decors: decors.map(d => ({ id: d.itemId, x: d.gx, y: d.gy, lvl: d.level, isWall: d.isWall })),
             activeExpedition: activeExpedition ? { gx: activeExpedition.gx, gy: activeExpedition.gy, sx: activeExpedition.sx, sy: activeExpedition.sy, dist: activeExpedition.dist, timeTotal: activeExpedition.timeTotal, timeLeft: activeExpedition.timeLeft, expedEndTime: activeExpedition.endTime, rewardAcorn: activeExpedition.rewardAcorn, rewardGem: activeExpedition.rewardGem, state: activeExpedition.state, team: activeExpedition.team } : null
-        };
-        localStorage.setItem(SAVE_KEY, JSON.stringify(saveData));
+        }; localStorage.setItem(SAVE_KEY, JSON.stringify(saveData)); }
+        catch (e) { console.error('存檔失敗', e); if (!silent) hShow('hud-save', false); return false; }
         if (!silent) selfRef.time.delayedCall(1000, () => hShow('hud-save', false));
+        return true;
     }
     this.time.addEvent({ delay: 5000, loop: true, callback: () => saveGameData() });
     document.addEventListener('visibilitychange', () => { if (document.hidden) saveGameData(true); });
@@ -2640,13 +2649,25 @@ function create() {
         if ((h.kind === 'pool' ? pools.indexOf(o) : decors.indexOf(o)) < 0) { releaseHeld(); return; } // 拿起期間被拆掉了
         if (!placementValid(h.cx, h.cy, h.kind, o)) { h.valid = false; applyHeldTint(); showFloatingText(selfRef.scale.width / 2, 120, t('toastNoSpace'), '#ff7675', '20px', true); return; }
         if (h.cx !== h.ox || h.cy !== h.oy) {
-            if (h.kind === 'pool') {
-                let st = mapData[h.oy][h.ox].status; // 舊格 → 0（可走）；新格 → 原本的狀態（等級）
-                mapData[h.oy][h.ox].status = 0; mapData[h.cy][h.cx].status = st;
-                o.gridX = h.cx; o.gridY = h.cy;
-            } else { o.gx = h.cx; o.gy = h.cy; }
-            tileViewDirty = true; invalidateRoutes(); // 清出生失敗快取 + 行走中的客人（含目標是此池的）重新檢查/重找路
-            saveGameData();
+            let oldOStatus = mapData[h.oy][h.ox].status, oldCStatus = mapData[h.cy][h.cx].status;
+            let ok = false;
+            try {
+                if (h.kind === 'pool') {
+                    let st = oldOStatus; // 舊格 → 0（可走）；新格 → 原本的狀態（等級）
+                    mapData[h.oy][h.ox].status = 0; mapData[h.cy][h.cx].status = st;
+                    o.gridX = h.cx; o.gridY = h.cy;
+                } else { o.gx = h.cx; o.gy = h.cy; }
+                tileViewDirty = true; invalidateRoutes(); // 清出生失敗快取 + 行走中的客人（含目標是此池的）重新檢查/重找路
+                ok = saveGameData() !== false;
+            } catch (e) { console.error('搬移存檔失敗', e); ok = false; }
+            if (!ok) { // 存檔失敗 → 還原邏輯座標與兩格狀態；預覽（視覺）維持在拿起狀態供重試
+                mapData[h.oy][h.ox].status = oldOStatus; mapData[h.cy][h.cx].status = oldCStatus;
+                if (h.kind === 'pool') { o.gridX = h.ox; o.gridY = h.oy; } else { o.gx = h.ox; o.gy = h.oy; }
+                tileViewDirty = true; invalidateRoutes();
+                let msg = { en: 'Save failed — move not applied, try again', ja: '保存に失敗：移動は適用されていません', ko: '저장 실패 — 이동이 적용되지 않았습니다', es: 'Error al guardar: movimiento no aplicado' }[currentLang] || (/zh.*(CN|Hans)|^cn$/i.test(currentLang) ? '保存失败：移动未生效，请重试' : '存檔失敗：搬移未生效，請重試');
+                showFloatingText(selfRef.scale.width / 2, 120, msg, '#ff7675', '20px', true);
+                return;
+            }
         }
         releaseHeld();
     }
@@ -3122,7 +3143,10 @@ function create() {
                         showFloatingText(targetPool.screenX, targetPool.screenY - 40, popupText, popupColor, popupSize);
 
                         questStats.yokaiServed++; selfRef.checkQuests(); 
-                        selfRef.tweens.add({ targets: yokai, x: startSx, y: startSy-100, alpha: 0, duration: 2000, onComplete: () => yokai.destroy() });
+                        // v1.0.66：離場沿避障路線走回出口（池格為允許起點），路線被擋/無路就原地淡出，絕不穿越溫泉池
+                        const fadeAway = (up) => { if (yokai.active) selfRef.tweens.add({ targets: yokai, y: yokai.y - (up ? 30 : 0), alpha: 0, duration: up ? 900 : 500, onComplete: () => yokai.destroy() }); };
+                        try { repathGuest(yokai, { x: yokai.x, y: yokai.y }, () => fadeAway(true), { pool: targetPool, exit: { x: startTile.x, y: startTile.y }, onFail: () => fadeAway(false) }); }
+                        catch (e) { fadeAway(false); }
                     }
                 });
         };
