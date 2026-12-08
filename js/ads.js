@@ -17,17 +17,27 @@ function taipeiDateKey(ms) {
 }
 function adCount(v) { return (typeof v === 'number' && isFinite(v) && v > 0) ? Math.floor(v) : 0; }
 // 把存檔中的 adState 整理成「今天」的狀態；缺欄位（舊存檔）、壞資料、跨日一律回傳全 0 的新狀態
+// maxDay＝曾接受過的最大日期鍵；今天 < maxDay 代表裝置時間往回調：不重置、沿用原次數並標 clock:true（不可領取）
 function adCapNormalize(state, nowMs) {
-    let day = taipeiDateKey(nowMs), by = {};
+    let day = taipeiDateKey(nowMs), by = {}, isKey = k => typeof k === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(k);
     AD_PLACEMENTS.forEach(k => { by[k] = 0; });
-    if (!state || typeof state !== 'object' || state.day !== day) return { day: day, total: 0, by: by };
+    if (!state || typeof state !== 'object') return { day: day, maxDay: day, total: 0, by: by, clock: false };
+    let sd = isKey(state.day) ? state.day : '', maxDay = sd;
+    if (isKey(state.maxDay) && state.maxDay > maxDay) maxDay = state.maxDay;
+    if (maxDay && maxDay > day) { // 時間倒退：次數屬於 state.day，原樣保留
+        let src0 = (state.by && typeof state.by === 'object') ? state.by : {};
+        AD_PLACEMENTS.forEach(k => { by[k] = adCount(src0[k]); });
+        return { day: sd || maxDay, maxDay: maxDay, total: adCount(state.total), by: by, clock: true };
+    }
+    if (sd !== day) return { day: day, maxDay: day, total: 0, by: by, clock: false };
     let src = (state.by && typeof state.by === 'object') ? state.by : {};
     AD_PLACEMENTS.forEach(k => { by[k] = adCount(src[k]); });
-    return { day: day, total: adCount(state.total), by: by };
+    return { day: day, maxDay: day, total: adCount(state.total), by: by, clock: false };
 }
-// 能不能看：回傳 { ok, reason: '' | 'unknown' | 'placement' | 'total', left: 此項剩餘, totalLeft: 今日總剩餘 }
+// 能不能看：回傳 { ok, reason: '' | 'unknown' | 'placement' | 'total' | 'clock', left: 此項剩餘, totalLeft: 今日總剩餘 }
 function adCapCan(state, placement, nowMs) {
     let s = adCapNormalize(state, nowMs);
+    if (s.clock) return { ok: false, reason: 'clock', left: 0, totalLeft: 0 };
     let lim = AD_LIMITS[placement];
     if (AD_PLACEMENTS.indexOf(placement) < 0 || typeof lim !== 'number') return { ok: false, reason: 'unknown', left: 0, totalLeft: Math.max(0, AD_LIMITS.total - s.total) };
     let totalLeft = Math.max(0, AD_LIMITS.total - s.total), pLeft = Math.max(0, lim - s.by[placement]);

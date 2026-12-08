@@ -2778,7 +2778,7 @@ function create() {
     function adToast(str, color) { showFloatingText(selfRef.scale.width / 2, 80, str, color || '#ff7675', '18px', true); }
     function adHint(placement) { // 次數用完時說明原因（還能看則回傳空字串）
         let c = adCapCan(adState, placement, Date.now());
-        return c.reason === 'total' ? t('adHintTotal', AD_LIMITS.total) : c.reason === 'placement' ? t('adHintPlacement') : '';
+        return c.reason === 'clock' ? t('adHintClock') : c.reason === 'total' ? t('adHintTotal', AD_LIMITS.total) : c.reason === 'placement' ? t('adHintPlacement') : '';
     }
     // 播放獎勵廣告 → 看完才記一次並呼叫 apply()；apply 回傳 false 代表沒有實際發獎（不扣次數）。回傳 Promise<boolean>
     function watchAd(placement, apply) {
@@ -4118,6 +4118,34 @@ function create() {
 
     // --- [HTML UI 橋接 — 讓固定 HTML 按鈕呼叫 Phaser 內部函式] ---
     window.hudRelabel = () => { if (isGameLoaded) { updateHTMLLang(); updateUI(); } }; // 圖示載入失敗時重套標籤
+    // 私有：實際抽卡（不扣靈石）。廣告免費抽只能由 watchAd 確認看完並記次後呼叫，不對外公開
+    function gachaRun(count) {
+            // 執行抽卡
+            let results = [];
+            for (let i = 0; i < count; i++) {
+                gachaPity++;
+                let rarity;
+                if (gachaPity >= 10) { rarity = 'SSR'; gachaPity = 0; }
+                else { let roll = Math.random() * 100; rarity = roll < 3 ? 'SSR' : roll < 23 ? 'SR' : 'R'; if (rarity === 'SSR') gachaPity = 0; }
+                let pool = (typeof gachaPool !== 'undefined' && gachaPool[rarity]) ? gachaPool[rarity] : [0];
+                let targetId = pool[Math.floor(Math.random() * pool.length)];
+                let yokai = yokaiDatabase.find(y => y.id === targetId);
+                if (!yokai) yokai = yokaiDatabase[Math.floor(Math.random() * yokaiDatabase.length)]; // fallback
+                let wasUnlocked = yokai.unlocked;
+                yokai.unlocked = true;
+                if (!yokai.affection || yokai.affection < 3) yokai.affection = 3; // dex shows lore at 3
+                let refund = 0;
+                if (!ownedYokais.find(y => y.id === yokai.id)) {
+                    ownedYokais.push({ ...yokai, level: 1, state: 'idle' });
+                } else {
+                    refund = yokai.rarity === 'SSR' ? 15 : yokai.rarity === 'SR' ? 5 : 2; // duplicate → gem refund
+                    premiumCoin += refund;
+                }
+                results.push({ ...yokai, _wasUnlocked: wasUnlocked, _refund: refund }); // shallow copy avoids mutating DB ref
+            }
+            updateUI();
+            doGachaDraw(results);
+    }
     window.GameAPI = {
         toggleBuild:  () => uiMode.emit('pointerdown'),
         toggleMenu: () => { let d = hEl('hmenu-drawer'); setMenuOpen(!!d && d.style.display === 'none'); },
@@ -4184,10 +4212,10 @@ function create() {
             if (!isGameLoaded) return;
             watchAd('freedraw', () => {
                 if (hudBlocked()) return false;
-                window.GameAPI.gachaDraw(1, false, true); return true;
+                gachaRun(1); return true;
             }).then(() => refreshGachaAd());
         },
-        gachaDraw: (count, isFree = false, isAd = false) => {
+        gachaDraw: (count, isFree = false) => {
             if (!isGameLoaded) return;
             let today = new Date().toDateString();
             if (isFree) {
@@ -4195,36 +4223,12 @@ function create() {
                 lastFreeDrawDate = today;
                 let btn = document.getElementById('gacha-btn-free');
                 if (btn) { btn.disabled = true; btn.textContent = `✅ ${t('loginDone')}`; }
-            } else if (!isAd) {
+            } else {
                 let cost = count === 10 ? 90 : 10;
                 if (premiumCoin < cost) { showFloatingText(selfRef.scale.width/2, 80, t('gachaNoGems'), '#ff7675', '18px', true); return; }
                 premiumCoin -= cost; updateUI();
             }
-            // 執行抽卡
-            let results = [];
-            for (let i = 0; i < count; i++) {
-                gachaPity++;
-                let rarity;
-                if (gachaPity >= 10) { rarity = 'SSR'; gachaPity = 0; }
-                else { let roll = Math.random() * 100; rarity = roll < 3 ? 'SSR' : roll < 23 ? 'SR' : 'R'; if (rarity === 'SSR') gachaPity = 0; }
-                let pool = (typeof gachaPool !== 'undefined' && gachaPool[rarity]) ? gachaPool[rarity] : [0];
-                let targetId = pool[Math.floor(Math.random() * pool.length)];
-                let yokai = yokaiDatabase.find(y => y.id === targetId);
-                if (!yokai) yokai = yokaiDatabase[Math.floor(Math.random() * yokaiDatabase.length)]; // fallback
-                let wasUnlocked = yokai.unlocked;
-                yokai.unlocked = true;
-                if (!yokai.affection || yokai.affection < 3) yokai.affection = 3; // dex shows lore at 3
-                let refund = 0;
-                if (!ownedYokais.find(y => y.id === yokai.id)) {
-                    ownedYokais.push({ ...yokai, level: 1, state: 'idle' });
-                } else {
-                    refund = yokai.rarity === 'SSR' ? 15 : yokai.rarity === 'SR' ? 5 : 2; // duplicate → gem refund
-                    premiumCoin += refund;
-                }
-                results.push({ ...yokai, _wasUnlocked: wasUnlocked, _refund: refund }); // shallow copy avoids mutating DB ref
-            }
-            updateUI();
-            doGachaDraw(results);
+            gachaRun(count);
         },
     };
     ['openSettings','openDex','openShop','openRoster','openFriend','toggleTime','toggleBuild','cancelBuild','openExped','openGacha','gachaDraw','topup'].forEach(k => {

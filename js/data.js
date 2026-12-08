@@ -77,7 +77,7 @@ const i18n = {
 // v1.0.71 獎勵廣告 / 商店禮包 / 本機數據（新字串：繁中 + 英文；其他語言自動退回英文）
 Object.assign(i18n.zh, {
     adOffline:'📺 看廣告 ×2（今日剩 {0} 次）', adOfflineUsed:'✅ 已領取雙倍', adUsedUp:'📺 今日次數已用完',
-    adHintPlacement:'這個項目今日的次數已用完，台北時間 00:00 重置。', adHintTotal:'今日廣告總次數已達 {0} 次上限，台北時間 00:00 重置。',
+    adHintClock:'偵測到裝置時間異常（時間被往回調），暫時無法觀看廣告，請校正時間。', adHintPlacement:'這個項目今日的次數已用完，台北時間 00:00 重置。', adHintTotal:'今日廣告總次數已達 {0} 次上限，台北時間 00:00 重置。',
     adFailed:'廣告沒看完，沒有獲得獎勵', adBusy:'請稍候再試',
     adSpeedTitle:'⏩ 加速施工', adSpeedLeft:'剩餘時間：{0}', adSpeedGem:'💎 花 {0}💎 立即完成', adSpeedAd:'📺 看廣告縮短 30 分鐘（剩 {0} 次）', adSpeedDone:'⏩ 縮短 30 分鐘！', adSpeedGone:'施工已完成，沒有扣次數', adSpeedNoGem:'靈石不足！', adSpeedClose:'關閉',
     adGacha:'📺 看廣告免費單抽（剩 {0} 次）',
@@ -90,7 +90,7 @@ Object.assign(i18n.zh, {
 });
 Object.assign(i18n.en, {
     adOffline:'📺 Watch ad ×2 ({0} left today)', adOfflineUsed:'✅ Doubled', adUsedUp:'📺 No ads left today',
-    adHintPlacement:'No more of this ad today. Resets at 00:00 Taipei time.', adHintTotal:'Daily ad limit ({0}) reached. Resets at 00:00 Taipei time.',
+    adHintClock:'Device clock looks wrong (set back); ads are unavailable. Please fix your time.', adHintPlacement:'No more of this ad today. Resets at 00:00 Taipei time.', adHintTotal:'Daily ad limit ({0}) reached. Resets at 00:00 Taipei time.',
     adFailed:'Ad not finished — no reward', adBusy:'Please wait',
     adSpeedTitle:'⏩ Speed up', adSpeedLeft:'Time left: {0}', adSpeedGem:'💎 Finish now ({0}💎)', adSpeedAd:'📺 Watch ad: -30 min ({0} left)', adSpeedDone:'⏩ -30 minutes!', adSpeedGone:'Already finished — not counted', adSpeedNoGem:'Not enough Gems!', adSpeedClose:'Close',
     adGacha:'📺 Free single pull by ad ({0} left)',
