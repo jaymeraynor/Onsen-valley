@@ -6,7 +6,7 @@
     <title>Onsen Valley | Cozy Idle Sim</title>
     <meta name="description" content="Welcome to Onsen Valley, a cozy Yokai hot spring idle sim. (療癒系妖怪溫泉放置經營遊戲)">
     
-    <link rel="stylesheet" href="css/style.css?v=1.0.70">
+    <link rel="stylesheet" href="css/style.css?v=1.0.71">
     <script src="https://unpkg.com/phaser@3.60.0/dist/phaser.min.js" crossorigin="anonymous"></script>
     <script>
         // HUD 圖示載入失敗 → 退回 emoji，但保留 <img> 節點（之後換圖示時可以恢復）。
@@ -35,8 +35,8 @@
 
         <!-- 資源顯示：左上（牌子 + 圖示） -->
         <div id="hud-res">
-            <div id="hud-score" class="plaque"><img class="hicon" src="img/ui/icon_acorn.webp?v=1.0.70" data-emoji="🌰" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span id="v-score">0</span></div>
-            <div id="hud-gems" class="plaque"><img class="hicon" src="img/ui/icon_gem.webp?v=1.0.70" data-emoji="💎" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span id="v-gems">0</span>
+            <div id="hud-score" class="plaque"><img class="hicon" src="img/ui/icon_acorn.webp?v=1.0.71" data-emoji="🌰" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span id="v-score">0</span></div>
+            <div id="hud-gems" class="plaque"><img class="hicon" src="img/ui/icon_gem.webp?v=1.0.71" data-emoji="💎" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span id="v-gems">0</span>
                 <button id="hbtn-topup" class="hbtn hbtn-pink" style="display:none" onclick="GameAPI.topup()">➕</button>
             </div>
         </div>
@@ -50,33 +50,33 @@
 
         <!-- 時間：右上 -->
         <div id="hud-time-wrap">
-            <div id="hud-time" class="plaque"><img class="hicon" src="img/ui/icon_clock.webp?v=1.0.70" data-emoji="🕐" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">--:--</span></div>
+            <div id="hud-time" class="plaque"><img class="hicon" src="img/ui/icon_clock.webp?v=1.0.71" data-emoji="🕐" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">--:--</span></div>
             <button id="hbtn-time" class="hbtn rbtn noimg hbtn-gray" onclick="GameAPI.toggleTime()"><span class="hlabel">Auto</span></button>
         </div>
 
         <!-- 左側導覽按鈕 + 任務 + 遠征 -->
         <div id="html-ui-left">
-            <button id="hbtn-build"    class="hbtn nav rbtn hbtn-green"  onclick="GameAPI.toggleBuild()"><img class="hicon" src="img/ui/icon_build.webp?v=1.0.70" data-emoji="🔨" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Build/Up</span></button>
+            <button id="hbtn-build"    class="hbtn nav rbtn hbtn-green"  onclick="GameAPI.toggleBuild()"><img class="hicon" src="img/ui/icon_build.webp?v=1.0.71" data-emoji="🔨" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Build/Up</span></button>
             <button id="hbtn-move"     class="hbtn nav rbtn hbtn-teal"   onclick="GameAPI.toggleMove()" style="display:none"><span class="hicon-emoji">🚚</span><span class="hlabel">Move</span></button>
-            <button id="hbtn-gacha"    class="hbtn nav rbtn hbtn-gold"   onclick="GameAPI.openGacha()"><img class="hicon" src="img/ui/icon_summon.webp?v=1.0.70" data-emoji="✨" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Summon</span></button>
+            <button id="hbtn-gacha"    class="hbtn nav rbtn hbtn-gold"   onclick="GameAPI.openGacha()"><img class="hicon" src="img/ui/icon_summon.webp?v=1.0.71" data-emoji="✨" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Summon</span></button>
             <div id="hmenu-wrap">
                 <button id="hbtn-menu" class="hbtn nav rbtn noimg hbtn-gray" onclick="GameAPI.toggleMenu()" aria-expanded="false"><span class="hicon-emoji">☰</span><span class="hlabel">Menu</span><i class="hbadge-dot" style="display:none"></i></button>
                 <div id="hmenu-drawer" style="display:none">
-                    <button id="hbtn-settings" class="hbtn nav rbtn hbtn-gray"   onclick="GameAPI.openSettings()"><img class="hicon" src="img/ui/icon_settings.webp?v=1.0.70" data-emoji="⚙️" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Settings</span></button>
-                    <button id="hbtn-dex"      class="hbtn nav rbtn hbtn-purple" onclick="GameAPI.openDex()"><img class="hicon" src="img/ui/icon_dex.webp?v=1.0.70" data-emoji="📖" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Dex</span></button>
-                    <button id="hbtn-friend" class="hbtn nav rbtn hbtn-teal"   onclick="GameAPI.openFriend()"><img class="hicon" src="img/ui/icon_friend.webp?v=1.0.70" data-emoji="🤝" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Friend</span></button>
+                    <button id="hbtn-settings" class="hbtn nav rbtn hbtn-gray"   onclick="GameAPI.openSettings()"><img class="hicon" src="img/ui/icon_settings.webp?v=1.0.71" data-emoji="⚙️" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Settings</span></button>
+                    <button id="hbtn-dex"      class="hbtn nav rbtn hbtn-purple" onclick="GameAPI.openDex()"><img class="hicon" src="img/ui/icon_dex.webp?v=1.0.71" data-emoji="📖" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Dex</span></button>
+                    <button id="hbtn-friend" class="hbtn nav rbtn hbtn-teal"   onclick="GameAPI.openFriend()"><img class="hicon" src="img/ui/icon_friend.webp?v=1.0.71" data-emoji="🤝" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Friend</span></button>
                 </div>
             </div>
             <div id="hud-bl">
-                <div id="hud-quest" role="button" tabindex="0"><img class="hicon" src="img/ui/icon_quest.webp?v=1.0.70" data-emoji="📜" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">...</span></div>
-                <button id="hbtn-exped" class="hbtn rbtn hbtn-indigo" onclick="GameAPI.openExped()" style="display:none"><img class="hicon" src="img/ui/icon_exped.webp?v=1.0.70" data-emoji="🎒" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Explore</span></button>
+                <div id="hud-quest" role="button" tabindex="0"><img class="hicon" src="img/ui/icon_quest.webp?v=1.0.71" data-emoji="📜" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">...</span></div>
+                <button id="hbtn-exped" class="hbtn rbtn hbtn-indigo" onclick="GameAPI.openExped()" style="display:none"><img class="hicon" src="img/ui/icon_exped.webp?v=1.0.71" data-emoji="🎒" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Explore</span></button>
             </div>
         </div>
 
         <!-- 右側導覽按鈕 -->
         <div id="html-ui-right">
-            <button id="hbtn-shop"   class="hbtn nav rbtn hbtn-orange" onclick="GameAPI.openShop()"><img class="hicon" src="img/ui/icon_shop.webp?v=1.0.70" data-emoji="🛒" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Shop</span></button>
-            <button id="hbtn-roster" class="hbtn nav rbtn hbtn-indigo" onclick="GameAPI.openRoster()"><img class="hicon" src="img/ui/icon_roster.webp?v=1.0.70" data-emoji="🎒" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Roster</span></button>
+            <button id="hbtn-shop"   class="hbtn nav rbtn hbtn-orange" onclick="GameAPI.openShop()"><img class="hicon" src="img/ui/icon_shop.webp?v=1.0.71" data-emoji="🛒" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Shop</span></button>
+            <button id="hbtn-roster" class="hbtn nav rbtn hbtn-indigo" onclick="GameAPI.openRoster()"><img class="hicon" src="img/ui/icon_roster.webp?v=1.0.71" data-emoji="🎒" data-lbl="1" alt="" onload="hiconOk(this)" onerror="hiconFail(this)"><span class="hlabel">Roster</span></button>
         </div>
 
         <!-- 存檔提示：右下 -->
@@ -113,6 +113,8 @@
             <h2 id="offline-modal-title">♨️ Welcome back!</h2>
             <div class="login-streak-line"><span id="offline-away-lbl">Time away</span>: <strong id="offline-away">0m</strong></div>
             <div class="login-today-label"><span id="offline-earned-lbl">Offline earnings</span>: <strong id="offline-earned">0</strong> 🌰</div>
+            <button id="offline-ad-btn" class="hbtn hbtn-gold modal-claim-btn" onclick="GameAPI.offlineDouble()">📺</button>
+            <div id="offline-ad-hint" class="ad-hint"></div>
             <button id="offline-ok-btn" class="hbtn hbtn-green modal-claim-btn" onclick="GameAPI.closeOffline()">👌</button>
         </div>
     </div>
@@ -125,10 +127,12 @@
             <div id="gacha-result-area"></div>
             <div id="gacha-rates-text" class="gacha-rates">SSR 3% ｜ SR 20% ｜ R 77% ｜ SSR guaranteed every 10</div>
             <div class="gacha-btns">
+                <button id="gacha-btn-ad"     class="hbtn hbtn-gold"   onclick="GameAPI.gachaAd()">📺</button>
                 <button id="gacha-btn-free"   class="hbtn hbtn-green"  onclick="GameAPI.gachaDraw(1,true)">🎁 Daily Free</button>
                 <button id="gacha-btn-single" class="hbtn hbtn-indigo" onclick="GameAPI.gachaDraw(1)">Single (10💎)</button>
                 <button id="gacha-btn-ten"    class="hbtn hbtn-purple" onclick="GameAPI.gachaDraw(10)">10-Pull (90💎)</button>
             </div>
+            <div id="gacha-ad-hint" class="ad-hint"></div>
             <button id="gacha-btn-close" class="hbtn hbtn-gray modal-close-btn" onclick="GameAPI.closeGacha()">✕ Close</button>
         </div>
     </div>
@@ -153,8 +157,9 @@
     </script>
 
     <script>if (new URLSearchParams(location.search).get('debug') === '1') { document.getElementById('debug-log').style.display = 'block'; var tb = document.getElementById('hbtn-topup'); if (tb) tb.style.display = ''; }</script>
-    <script src="js/data.js?v=1.0.70"></script>
-    <script src="js/weather.js?v=1.0.70"></script>
-    <script src="js/main.js?v=1.0.70"></script>
+    <script src="js/data.js?v=1.0.71"></script>
+    <script src="js/weather.js?v=1.0.71"></script>
+    <script src="js/ads.js?v=1.0.71"></script>
+    <script src="js/main.js?v=1.0.71"></script>
 </body>
 </html>

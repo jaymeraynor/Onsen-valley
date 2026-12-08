@@ -74,6 +74,34 @@ const i18n = {
                qServe:'Atiende a {0} yokai', qBuild:'Abre un nuevo onsen', qExpand:'Compra terreno nuevo' }
 };
 
+// v1.0.71 獎勵廣告 / 商店禮包 / 本機數據（新字串：繁中 + 英文；其他語言自動退回英文）
+Object.assign(i18n.zh, {
+    adOffline:'📺 看廣告 ×2（今日剩 {0} 次）', adOfflineUsed:'✅ 已領取雙倍', adUsedUp:'📺 今日次數已用完',
+    adHintClock:'偵測到裝置時間異常（時間被往回調），暫時無法觀看廣告，請校正時間。', adHintPlacement:'這個項目今日的次數已用完，台北時間 00:00 重置。', adHintTotal:'今日廣告總次數已達 {0} 次上限，台北時間 00:00 重置。',
+    adFailed:'廣告沒看完，沒有獲得獎勵', adBusy:'請稍候再試',
+    adSpeedTitle:'⏩ 加速施工', adSpeedLeft:'剩餘時間：{0}', adSpeedGem:'💎 花 {0}💎 立即完成', adSpeedAd:'📺 看廣告縮短 30 分鐘（剩 {0} 次）', adSpeedDone:'⏩ 縮短 30 分鐘！', adSpeedGone:'施工已完成，沒有扣次數', adSpeedNoGem:'靈石不足！', adSpeedClose:'關閉',
+    adGacha:'📺 看廣告免費單抽（剩 {0} 次）',
+    adShopRow:'📺 看廣告得 5💎', adShopLeft:'今日剩 {0} 次', adShopWatch:'觀看', adShopDone:'+5 💎',
+    shopTabDecor:'🏮 裝飾', shopTabGem:'💎 靈石・禮包',
+    iapSoon:'即將推出', iapGemPack:'靈石包', iapGemPackD:'一次補充大量靈石', iapStarter:'新手禮包', iapStarterD:'靈石＋稀有妖怪＋專屬裝飾（限購一次）', iapMonth:'月卡', iapMonthD:'連續 30 天每日領靈石・離線上限提升', iapNoAds:'去除廣告', iapNoAdsD:'獎勵直接領取，不必看廣告',
+    statsRow:'📊 本機數據', statsView:'查看', statsTitle:'📊 本機數據', statsNote:'* 僅存在這台裝置，不會上傳。保留最近約 30 天。', statsBack:'返回', statsEmpty:'目前還沒有紀錄。',
+    statsLine:'{0}　開啟 {1} 次｜廣告 {2} 次', statsTotal:'近 30 天合計：開啟 {0} 次｜廣告 {1} 次',
+    plOffline2x:'離線×2', plSpeedup:'加速', plFreedraw:'免費抽', plShopgem:'商店'
+});
+Object.assign(i18n.en, {
+    adOffline:'📺 Watch ad ×2 ({0} left today)', adOfflineUsed:'✅ Doubled', adUsedUp:'📺 No ads left today',
+    adHintClock:'Device clock looks wrong (set back); ads are unavailable. Please fix your time.', adHintPlacement:'No more of this ad today. Resets at 00:00 Taipei time.', adHintTotal:'Daily ad limit ({0}) reached. Resets at 00:00 Taipei time.',
+    adFailed:'Ad not finished — no reward', adBusy:'Please wait',
+    adSpeedTitle:'⏩ Speed up', adSpeedLeft:'Time left: {0}', adSpeedGem:'💎 Finish now ({0}💎)', adSpeedAd:'📺 Watch ad: -30 min ({0} left)', adSpeedDone:'⏩ -30 minutes!', adSpeedGone:'Already finished — not counted', adSpeedNoGem:'Not enough Gems!', adSpeedClose:'Close',
+    adGacha:'📺 Free single pull by ad ({0} left)',
+    adShopRow:'📺 Watch ad for 5💎', adShopLeft:'{0} left today', adShopWatch:'Watch', adShopDone:'+5 💎',
+    shopTabDecor:'🏮 Decor', shopTabGem:'💎 Gems & Packs',
+    iapSoon:'Coming soon', iapGemPack:'Gem Packs', iapGemPackD:'Top up Gems', iapStarter:'Starter Pack', iapStarterD:'Gems + rare yokai + decor (one-time)', iapMonth:'Monthly Pass', iapMonthD:'Daily Gems for 30 days, higher offline cap', iapNoAds:'Remove Ads', iapNoAdsD:'Get rewards instantly, no ads',
+    statsRow:'📊 Local stats', statsView:'View', statsTitle:'📊 Local stats', statsNote:'* Stored on this device only. Never uploaded. Last ~30 days.', statsBack:'Back', statsEmpty:'No records yet.',
+    statsLine:'{0}  opens {1} | ads {2}', statsTotal:'Last 30 days: opens {0} | ads {1}',
+    plOffline2x:'Offline×2', plSpeedup:'Speed-up', plFreedraw:'Free pull', plShopgem:'Shop'
+});
+
 const yokaiDatabase = [
     { id: 0, key: 'yk_0', emoji: '🦊', rarity: 'SSR', 
       colors: { body: 0xffa502, blush: 0xff4757 }, 
