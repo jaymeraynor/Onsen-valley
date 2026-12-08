@@ -9,6 +9,7 @@ let tutorialStep = 0;
 let staff = { promoter: false, foreman: false };
 let selfRef, spawnTimerEvent, nightOverlay;
 let isBuildMode = true; // global so HTML UI can read it
+let isMoveMode = false; // v1.0.66：搬移模式（與建造/拆除互斥；由 refreshBuildBtn / GameAPI 使用）
 let activeShopItem = null, timeMode = 'auto', activeExpedition = null;
 let ownedYokais = [];
 let liveBubbles = []; // 頭上的🍡/🍼（教學手指用）
@@ -688,6 +689,7 @@ function updateHTMLLang() {
     hText('hbtn-shop',     t('btnShop'));
     hText('hbtn-roster',   t('btnRoster'));
     hText('hbtn-friend',   t('btnFriend'));
+    hText('hbtn-move',     t('btnMove'));
     hText('hbtn-time',     t('timeAuto'));
     hText('hbtn-gacha',    t('btnGacha'));
     hText('hud-save',      t('saving'));
@@ -711,6 +713,14 @@ function refreshBuildBtn() {
     b.className = 'hbtn nav ' + cls + (b.classList.contains('noicon') ? ' noicon' : '');
     setHicon('hbtn-build', ico);
     hText('hbtn-build', label);
+    // v1.0.66：搬移鈕。教學進行中（tutorialStep < 5）整個隱藏；搬移模式中高亮
+    let mv = hEl('hbtn-move');
+    if (mv) {
+        let tutorial = tutorialStep < 5;
+        mv.style.display = tutorial ? 'none' : '';
+        mv.className = 'hbtn nav ' + (isMoveMode ? 'hbtn-gold' : 'hbtn-teal');
+        if (tutorial && isMoveMode && window.GameAPI) window.GameAPI.moveCancel(true);
+    }
 }
 
 // HTML UI helpers — update fixed overlay elements without touching Phaser camera
@@ -725,7 +735,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.65`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.66`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -1042,22 +1052,57 @@ const SITE_FIT_SCALE = TILE_PX2 / 150;
 function poolFootprint(gx, gy, lvl) {
     return [{ x: gx, y: gy }];
 }
-// 此等級的佔地是否放得下：全在已解鎖陸地、沒有其他溫泉池/裝飾（含牆、路、燈籠…）。selfPool = 正在升級的池（自己的格不算衝突）
+// v1.0.66：保留佔地（reserved footprint）= 溫泉池「最高等級」的佔地。
+// 目前 poolFootprint 在所有等級都是 1x1（美術只會向上長高、地面菱形被縮到 1 格內，見 PX_POOL_SCALE），
+// 所以保留區 = 自己那一格，不另外「發明」額外空格。規則：
+//  - 任何溫泉池的保留區，不能被其他溫泉池 / 商店建築 / 非路裝飾 / 路 佔用或放置；
+//  - 新池的保留區必須在已解鎖、可走（status 0）的陸地上，且不與任何東西重疊；
+//  - 若日後 poolFootprint 對高等級變大，只要改 poolFootprint，保留區、放置、搬移、虛線外框自動跟著變。
+// 導路（guestBlockSet）仍只擋「目前實際佔地」(v1.0.65 行為)：保留區是規劃用的空間，不該讓客人繞遠路或被看不見的區域擋住。
+const POOL_MAX_LEVEL = 10;
+function poolReservedFootprint(gx, gy) {
+    return poolFootprint(gx, gy, POOL_MAX_LEVEL);
+}
+function inFootprint(fp, cx, cy) { for (let i = 0; i < fp.length; i++) if (fp[i].x === cx && fp[i].y === cy) return true; return false; }
+// 此等級的佔地是否放得下：全在已解鎖陸地、沒有其他溫泉池的「保留區」/裝飾（含牆、路、燈籠…）。selfPool = 正在升級的池（自己的格不算衝突）
+// 新建（selfPool 為空）時，自己的保留區也必須整塊放得下。
 function poolSpaceOk(gx, gy, lvl, selfPool) {
     let fp = poolFootprint(gx, gy, lvl);
+    if (!selfPool) fp = fp.concat(poolReservedFootprint(gx, gy));
     for (let i = 0; i < fp.length; i++) {
         let cx = fp[i].x, cy = fp[i].y;
         if (cx < 0 || cy < 0 || cx >= gridSize || cy >= gridSize || !mapData[cy] || !mapData[cy][cx]) return false;
         let tile = mapData[cy][cx];
-        let own = !!selfPool && poolFootprint(selfPool.gridX, selfPool.gridY, selfPool.level).some(q => q.x === cx && q.y === cy);
+        let own = !!selfPool && inFootprint(poolFootprint(selfPool.gridX, selfPool.gridY, selfPool.level), cx, cy);
         if (!tile.unlocked) return false;
         if (!own && tile.status !== 0) return false;
         for (let k = 0; k < pools.length; k++) {
             let p = pools[k];
             if (p === selfPool) continue;
-            if (poolFootprint(p.gridX, p.gridY, p.level).some(q => q.x === cx && q.y === cy)) return false;
+            if (inFootprint(poolReservedFootprint(p.gridX, p.gridY), cx, cy)) return false;
         }
         for (let k = 0; k < decors.length; k++) if (decors[k].gx === cx && decors[k].gy === cy) return false;
+    }
+    return true;
+}
+// v1.0.66：統一的放置/搬移合法性。kind = 'pool'（用保留區）| 'decor'（商店建築/裝飾/路，1x1）。
+// self = 正在搬移的那個物件（pool 或 decor 物件）；它自己的格與保留區不算衝突。
+function placementValid(gx, gy, kind, self) {
+    let fp = kind === 'pool' ? poolReservedFootprint(gx, gy) : [{ x: gx, y: gy }];
+    let selfPool = kind === 'pool' ? self : null, selfDecor = kind === 'decor' ? self : null;
+    for (let i = 0; i < fp.length; i++) {
+        let cx = fp[i].x, cy = fp[i].y;
+        if (cx < 0 || cy < 0 || cx >= gridSize || cy >= gridSize || !mapData[cy] || !mapData[cy][cx]) return false;
+        let tile = mapData[cy][cx];
+        if (!tile.unlocked) return false;
+        let own = (selfPool && inFootprint(poolReservedFootprint(selfPool.gridX, selfPool.gridY), cx, cy)) || (selfDecor && selfDecor.gx === cx && selfDecor.gy === cy);
+        if (!own && tile.status !== 0) return false;
+        for (let k = 0; k < pools.length; k++) {
+            let p = pools[k];
+            if (p === selfPool) continue;
+            if (inFootprint(poolReservedFootprint(p.gridX, p.gridY), cx, cy)) return false;
+        }
+        for (let k = 0; k < decors.length; k++) { let d = decors[k]; if (d !== selfDecor && d.gx === cx && d.gy === cy) return false; }
     }
     return true;
 }
@@ -1301,9 +1346,9 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.65'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.66'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.65', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.66', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -1692,7 +1737,7 @@ function create() {
         let speed = (35.78 / 0.35) * (0.92 + Math.random() * 0.16); // 與舊版每格 350ms 同標稱速度（px/秒），個體 ±8%
         let ph = Math.random() * Math.PI * 2, wobAmp = 0.8 + Math.random() * 0.7, wobPh = Math.random() * Math.PI * 2;
         let pts = route.pts, cum = route.cum, total = route.total, seg = 0, defaultFlip = yokai.flipX, facesRight = ykFacesRight(yokai.texture);
-        let st = { d: 0 }, cancelled = false, epoch = routeEpoch, tw = null;
+        let st = { d: 0 }, cancelled = false, epoch = routeEpoch, tw = null, endGx = ctx ? ctx.pool.gridX : 0, endGy = ctx ? ctx.pool.gridY : 0;
         tw = selfRef.tweens.add({
             targets: st, d: total, duration: Math.max(60, total / speed * 1000), ease: 'Linear',
             onUpdate: () => {
@@ -1705,6 +1750,7 @@ function create() {
                     epoch = routeEpoch;
                     let walls = guestBlockSet(), g = screenToTile(x, y);
                     let rest = [{ x, y }].concat(pts.slice(seg + 1));
+                    if (ctx.pool.gridX !== endGx || ctx.pool.gridY !== endGy) { cancelled = true; if (tw) tw.stop(); repathGuest(yokai, { x, y }, onDone, ctx); return; } // v1.0.66：目標池被搬走 → 重新找路到新位置
                     if (!polylineWalkable(rest, walls, [g.x, g.y, ctx.pool.gridX, ctx.pool.gridY])) { cancelled = true; if (tw) tw.stop(); repathGuest(yokai, { x, y }, onDone, ctx); return; }
                 }
                 let dx = b.x - a.x;
@@ -2013,6 +2059,7 @@ function create() {
     uiMode = this.add.text(-9999, -9999, '', { fontSize: '16px' }).setInteractive().setDepth(2000).setScrollFactor(0).setVisible(false);
     uiMode.on('pointerdown', () => {
         if(!isGameLoaded) return;
+        exitMoveMode();
         isBuildMode = !isBuildMode;
         activeShopItem = null;
         hShow('hud-cancel', false);
@@ -2185,7 +2232,7 @@ function create() {
             pText(c, nx, y - 12, item.name[currentLang], { fontSize: '16px', wordWrap: { width: tw }, maxLines: 1 }).setOrigin(0, 0.5);
             pText(c, nx, y + 12, item.price === 0 ? t('free') : `${item.price}${item.currency === 'ACORN' ? '🌰' : '💎'}`, { fontSize: '15px', fill: UI.goldTxt }).setOrigin(0, 0.5);
             pBtn(c, dw / 2 - 3 - pad - 10 - bw / 2, y, bw, 38, t('buy'), { fill: UI.green, onClick: () => {
-                activeShopItem = item;
+                exitMoveMode(); activeShopItem = item;
                 closeAllPanels();
                 hShow('hud-cancel', true);
                 updateUI();
@@ -2441,6 +2488,7 @@ function create() {
         let tile = mapData[clickGy][clickGx];
         if (!tile.unlocked || tile.status !== 0) return; 
         if (pools.some(pool => pool.gridX === clickGx && pool.gridY === clickGy) || decors.some(d => d.gx === clickGx && d.gy === clickGy)) return; 
+        if (!placementValid(clickGx, clickGy, 'decor', null)) return; // v1.0.66：不可放在其他溫泉池的保留區內
 
         let canAfford = false;
         if (activeShopItem.currency === 'FREE') canAfford = true;
@@ -2469,6 +2517,158 @@ function create() {
         } else { activeShopItem = null; hShow('hud-cancel', false); refreshBuildBtn(); showFloatingText(p.worldX, p.worldY, t('toastNoFunds'), '#ff7675'); }
     }
 
+
+    // ===== v1.0.66：保留佔地虛線外框 + 搬移模式 =====
+    let held = null;                         // 搬移中「拿起」的物件：{ kind:'pool'|'decor', obj, ox, oy（原位）, cx, cy（目前顯示格）, valid }
+    let hoverTile = { x: -1, y: -1 };
+    let reserveKey = '';
+    const reserveGfx = selfRef.add.graphics().setDepth(1590); // 全部外框共用一個 Graphics；只在狀態改變時重畫
+    function tileCorners(gx, gy, k) { // 該格菱形四角（略為內縮 k），頂點在 sy、中心在 sy+16
+        let sx = offsetX + (gx - gy) * halfWidth, sy = offsetY + (gx + gy) * halfHeight + 16, hw = halfWidth * k, hh = 16 * k;
+        return [[sx, sy - hh], [sx + hw, sy], [sx, sy + hh], [sx - hw, sy]];
+    }
+    function strokeDashedTile(gx, gy, color, alpha, width) {
+        let c = tileCorners(gx, gy, 0.92);
+        reserveGfx.lineStyle(width, color, alpha);
+        reserveGfx.beginPath();
+        for (let i = 0; i < 4; i++) {
+            let a = c[i], b = c[(i + 1) % 4], L = Math.hypot(b[0] - a[0], b[1] - a[1]), ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L;
+            for (let d = 0; d < L; d += 11) { let e = Math.min(L, d + 6); reserveGfx.moveTo(a[0] + ux * d, a[1] + uy * d); reserveGfx.lineTo(a[0] + ux * e, a[1] + uy * e); }
+        }
+        reserveGfx.strokePath();
+    }
+    function strokeFootprint(fp, color, alpha, soft) {
+        fp.forEach(q => { if (soft) strokeDashedTile(q.x, q.y, color, alpha * 0.35, 4); strokeDashedTile(q.x, q.y, color, alpha, 1.5); });
+    }
+    // 目前要顯示的「候選位置」外框（拿著的物件 / 正在放置的商品 / 建造模式游標下的空格 = 新溫泉）
+    function reserveCandidate() {
+        if (held) return { fp: held.kind === 'pool' ? poolReservedFootprint(held.cx, held.cy) : [{ x: held.cx, y: held.cy }], valid: held.valid };
+        let h = hoverTile;
+        if (h.x < 0 || h.y < 0 || h.x >= gridSize || h.y >= gridSize) return null;
+        if (activeShopItem) return { fp: [{ x: h.x, y: h.y }], valid: placementValid(h.x, h.y, 'decor', null) };
+        if (isBuildMode && !isMoveMode) {
+            let tl = mapData[h.y][h.x];
+            if (!tl.unlocked || tl.status !== 0 || pools.some(q => q.gridX === h.x && q.gridY === h.y) || decors.some(d => d.gx === h.x && d.gy === h.y)) return null;
+            return { fp: poolReservedFootprint(h.x, h.y), valid: poolSpaceOk(h.x, h.y, 1, null) };
+        }
+        return null;
+    }
+    // 每幀呼叫（update）：只有模式/游標格/拿起的位置/池與裝飾數量或位置改變時才重畫
+    selfRef.refreshReserveGfx = function() {
+        let show = isGameLoaded && tutorialStep >= 5 && (isBuildMode || isMoveMode || !!activeShopItem);
+        let key = 'off';
+        if (show) {
+            let hsh = pools.length * 7 + decors.length;
+            for (let i = 0; i < pools.length; i++) hsh = (hsh * 31 + pools[i].gridX * 1009 + pools[i].gridY) | 0;
+            key = [isMoveMode ? 1 : 0, isBuildMode ? 1 : 0, activeShopItem ? activeShopItem.id : '', hoverTile.x, hoverTile.y, held ? held.cx + ',' + held.cy + ',' + held.kind : '', hsh].join('|');
+        }
+        if (key === reserveKey) return;
+        reserveKey = key; reserveGfx.clear();
+        if (!show) return;
+        pools.forEach(p => { if (!(held && held.obj === p)) strokeFootprint(poolReservedFootprint(p.gridX, p.gridY), 0xfff1d0, 0.35, true); });
+        let cand = reserveCandidate();
+        if (cand) strokeFootprint(cand.fp, cand.valid ? 0x55efc4 : 0xff6b6b, 0.85, true);
+    };
+
+    function shiftObj(o, dx, dy, dd) {
+        if (!o || !o.scene) return;
+        o.setPosition(o.x + dx, o.y + dy);
+        if (dd && o.depth < 900) o.setDepth(o.depth + dd);
+    }
+    function relocatePool(pool, fx, fy, tx, ty) {
+        let nsx = offsetX + (tx - ty) * halfWidth, nsy = offsetY + (tx + ty) * halfHeight;
+        let dx = nsx - pool.screenX, dy = nsy - pool.screenY, dd = (tx + ty) - (fx + fy);
+        [pool.barBg, pool.barFill, pool.lvlText, pool.timeText, pool.emitter].forEach(o => shiftObj(o, dx, dy, dd));
+        if (pool.readyIcon && pool.readyIcon.scene) { // 飄動 tween 的端點是絕對座標 → 重建
+            selfRef.tweens.killTweensOf(pool.readyIcon);
+            pool.readyIcon.setPosition(nsx, nsy - 30);
+            selfRef.tweens.add({ targets: pool.readyIcon, y: nsy - 45, yoyo: true, repeat: -1, duration: 500, ease: 'Sine.easeInOut' });
+        }
+        (pool.bathObjs || []).slice().forEach(b => b.shift(dx, dy, dd)); // 泡湯中的客人跟著池平移
+        pool.screenX = nsx; pool.screenY = nsy; pool.depthLevel = tx + ty;
+        pool.graphics.setDepth(tx + ty + 0.1);
+        drawPool(pool.graphics, nsx, nsy, pool.level, pool.state); // 貼圖/工地圖重新定位（也處理無貼圖的退路繪製）
+    }
+    function relocateDecor(d, fx, fy, tx, ty) {
+        let dx = (tx - ty - (fx - fy)) * halfWidth, dy = (tx + ty - (fx + fy)) * halfHeight, dd = (tx + ty) - (fx + fy);
+        shiftObj(d.graphics, dx, dy, dd); shiftObj(d.light, dx, dy, dd);
+    }
+    function heldTargets() {
+        if (!held) return [];
+        if (held.kind === 'pool') { let g = held.obj.graphics; return [g.pxImg, g.siteImg]; }
+        return [held.obj.graphics];
+    }
+    function applyHeldTint() {
+        let col = held.valid ? 0xa6ffb8 : 0xff7b7b;
+        heldTargets().forEach(o => { if (!o || !o.scene) return; if (o.setTint) o.setTint(col); else if (o.setAlpha) o.setAlpha(held.valid ? 0.85 : 0.5); });
+    }
+    function clearHeldTint() {
+        heldTargets().forEach(o => { if (!o || !o.scene) return; if (o.clearTint) o.clearTint(); else if (o.setAlpha) o.setAlpha(1); });
+    }
+    function setHeldTile(gx, gy) {
+        if (!held || gx < 0 || gy < 0 || gx >= gridSize || gy >= gridSize || (gx === held.cx && gy === held.cy)) return;
+        if (held.kind === 'pool') relocatePool(held.obj, held.cx, held.cy, gx, gy); else relocateDecor(held.obj, held.cx, held.cy, gx, gy);
+        held.cx = gx; held.cy = gy;
+        held.valid = placementValid(gx, gy, held.kind, held.obj);
+        applyHeldTint();
+    }
+    function setHeldFromPointer(p) {
+        let isoX = (p.worldX - offsetX) / halfWidth, isoY = (p.worldY - offsetY) / halfHeight;
+        setHeldTile(Math.floor((isoY + isoX) / 2), Math.floor((isoY - isoX) / 2));
+    }
+    function pickHeld(kind, obj, gx, gy) {
+        if (kind === 'pool') stopConstructionFx(obj); // 工人動畫的座標是絕對值：拿起時先收掉，放下後在新位置重建
+        held = { kind, obj, ox: gx, oy: gy, cx: gx, cy: gy, valid: true };
+        applyHeldTint(); hShow('hud-move', true);
+    }
+    // 結束拿起狀態（不改邏輯座標）。顯示位置必須在呼叫前已放到最終位置。
+    function releaseHeld() {
+        let h = held; if (!h) return;
+        clearHeldTint(); held = null; hShow('hud-move', false);
+        if (h.kind === 'pool' && pools.indexOf(h.obj) >= 0) { stopConstructionFx(h.obj); if (h.obj.state === 'building') startConstructionFx(h.obj); }
+    }
+    function cancelHeld() {
+        if (!held) return;
+        if (pools.indexOf(held.obj) >= 0 || decors.indexOf(held.obj) >= 0) {
+            if (held.kind === 'pool') relocatePool(held.obj, held.cx, held.cy, held.ox, held.oy); else relocateDecor(held.obj, held.cx, held.cy, held.ox, held.oy);
+        }
+        releaseHeld();
+    }
+    function commitHeld() {
+        if (!held || !isGameLoaded) return;
+        let h = held, o = h.obj;
+        if ((h.kind === 'pool' ? pools.indexOf(o) : decors.indexOf(o)) < 0) { releaseHeld(); return; } // 拿起期間被拆掉了
+        if (!placementValid(h.cx, h.cy, h.kind, o)) { h.valid = false; applyHeldTint(); showFloatingText(selfRef.scale.width / 2, 120, t('toastNoSpace'), '#ff7675', '20px', true); return; }
+        if (h.cx !== h.ox || h.cy !== h.oy) {
+            if (h.kind === 'pool') {
+                let st = mapData[h.oy][h.ox].status; // 舊格 → 0（可走）；新格 → 原本的狀態（等級）
+                mapData[h.oy][h.ox].status = 0; mapData[h.cy][h.cx].status = st;
+                o.gridX = h.cx; o.gridY = h.cy;
+            } else { o.gx = h.cx; o.gy = h.cy; }
+            tileViewDirty = true; invalidateRoutes(); // 清出生失敗快取 + 行走中的客人（含目標是此池的）重新檢查/重找路
+            saveGameData();
+        }
+        releaseHeld();
+    }
+    function enterMoveMode() { isMoveMode = true; activeShopItem = null; hShow('hud-cancel', false); }
+    function exitMoveMode() { if (held) cancelHeld(); isMoveMode = false; }
+    function handleMovePick(gx, gy, pool) {
+        if (held) return;
+        let target = pool || pools.find(q => q.gridX === gx && q.gridY === gy);
+        if (target) { pickHeld('pool', target, target.gridX, target.gridY); return; }
+        let d = decors.find(q => q.gx === gx && q.gy === gy);
+        if (d) pickHeld('decor', d, d.gx, d.gy);
+    }
+    // 拿起期間物件被拆除（排隊中的拆除完成）→ 靜靜放開
+    selfRef.checkHeldAlive = function() {
+        if (held && (held.kind === 'pool' ? pools.indexOf(held.obj) : decors.indexOf(held.obj)) < 0) { held = null; hShow('hud-move', false); }
+    };
+    function hoverFrom(p) {
+        let isoX = (p.worldX - offsetX) / halfWidth, isoY = (p.worldY - offsetY) / halfHeight;
+        let gx = Math.floor((isoY + isoX) / 2), gy = Math.floor((isoY - isoX) / 2);
+        return (gx >= 0 && gx < gridSize && gy >= 0 && gy < gridSize) ? { x: gx, y: gy } : { x: -1, y: -1 };
+    }
+
     const worldPresses = new Set(); // 被世界接受的按壓（pointer id）；被面板/guard 擋下的不在其中
     this.input.on('pointerdown', (p) => {
         if(!isGameLoaded) return;
@@ -2480,13 +2680,16 @@ function create() {
         worldPresses.add(p.id);
         pointerDownPos.x = p.x; pointerDownPos.y = p.y; lastDragGrid = { x: -1, y: -1 };
         lastPanX = p.x; lastPanY = p.y; // seed pan tracker
+        hoverTile = hoverFrom(p);
         if (activeShopItem && !anyPanelOpen()) attemptPlaceItem(p);
+        else if (isMoveMode && held && !anyPanelOpen()) setHeldFromPointer(p); // 點一下 = 把拿著的物件放到那格
     });
 
     this.input.on('pointermove', function (p) {
         if(!isGameLoaded) return;
         let isoX = (p.worldX - offsetX) / halfWidth, isoY = (p.worldY - offsetY) / halfHeight;
         let gx = Math.floor((isoY + isoX) / 2), gy = Math.floor((isoY - isoX) / 2);
+        hoverTile = (gx >= 0 && gx < gridSize && gy >= 0 && gy < gridSize) ? { x: gx, y: gy } : { x: -1, y: -1 };
         if (gx >= 0 && gx < gridSize && gy >= 0 && gy < gridSize) { cursor.setVisible(true); cursor.setPosition(offsetX + (gx-gy)*halfWidth, offsetY + (gx+gy)*halfHeight - 16); } else { cursor.setVisible(false); }
 
         if (panelPointers.has(p.id)) { if (p.isDown) { lastPanX = -1; lastPanY = -1; return; } panelPointers.delete(p.id); } // 面板手勢：不拖曳地圖
@@ -2498,6 +2701,7 @@ function create() {
         } else if (p.isDown) {
             if (anyPanelOpen()) { lastPanX = p.x; lastPanY = p.y; }  // 面板開著時不拖曳地圖
             else if (activeShopItem) { attemptPlaceItem(p); }
+            else if (isMoveMode && held) { setHeldFromPointer(p); } // 拿著東西時拖曳 = 移動物件（不拖地圖）
             else {
                 pinchStartDist = -1;
                 if (lastPanX !== -1) {
@@ -2565,6 +2769,7 @@ function create() {
         if (exactPool) { clickGx = exactPool.gridX; clickGy = exactPool.gridY; }
 
         if (clickGx < 0 || clickGx >= gridSize || clickGy < 0 || clickGy >= gridSize) return;
+        if (isMoveMode) { handleMovePick(clickGx, clickGy, exactPool); return; } // v1.0.66：搬移模式只拿起物件，不觸發建造/升級/拆除/擴地
         let tile = mapData[clickGy][clickGx]; let sx = offsetX + (clickGx - clickGy) * halfWidth, sy = offsetY + (clickGx + clickGy) * halfHeight;
 
         if (tile.status === -7 || tile.status === -8) { showFloatingText(p.worldX, p.worldY, t('toastSea'), '#74b9ff'); return; }
@@ -2846,19 +3051,37 @@ function create() {
                 let cleanBath = () => {
                     bathTw.forEach(tw => { if (tw) tw.remove(); }); bathTw = [];
                     waterImg.destroy(); ringImg.destroy();
+                    if (targetPool.bathObjs) { let bi = targetPool.bathObjs.indexOf(bathObj); if (bi >= 0) targetPool.bathObjs.splice(bi, 1); }
                     if (yokai.active) { yokai.setAngle(0).setCrop(); yokai.setTexture(yokaiTex).setScale(yokaiTex !== dbEntry.key ? ART_S : 1); }
                     targetPool.bathers = Math.max(0, (targetPool.bathers || 0) - 1);
                 };
                 targetPool.bathers = (targetPool.bathers || 0) + 1;
-                selfRef.tweens.add({
+                let bathing = false, slideTw = null;
+                const startBobbing = () => {
+                    bathing = true;
+                    bathTw.push(selfRef.tweens.add({ targets: yokai, y: baseY - 2.5, duration: 1250, yoyo: true, repeat: -1, ease: 'Sine.easeInOut', delay: ph * 1250 }));
+                    yokai.setAngle(-2 + ph * 4);
+                    bathTw.push(selfRef.tweens.add({ targets: yokai, angle: ph < 0.5 ? 2 : -2, duration: 1800 + ph * 600, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' }));
+                    ringImg.setScale(0.7);
+                    if (userSettings.vfx) bathTw.push(selfRef.tweens.add({ targets: ringImg, scaleX: 1.15, scaleY: 1.15, alpha: { from: 0.55, to: 0 }, duration: 2200, repeat: -1, delay: ph * 1500, ease: 'Sine.easeOut' }));
+                };
+                // v1.0.66：溫泉池被搬移 → 泡湯中的客人連同水面/漣漪一起平移到新位置（重建晃動 tween，因為 tween 端點是絕對座標）
+                const bathObj = { shift: (dx, dy, dd) => {
+                    if (!yokai.active || !waterImg.active) return;
+                    bathTw.forEach(tw => { if (tw) tw.remove(); }); bathTw = [];
+                    if (slideTw) { slideTw.stop(); slideTw = null; }
+                    selfRef.tweens.killTweensOf(ringImg);
+                    bx += dx; waterY += dy; baseY += dy;
+                    yokai.setPosition(bx, baseY).setDepth(yokai.depth + dd); waterImg.setPosition(bx, waterY).setDepth(waterImg.depth + dd); ringImg.setPosition(bx, waterY + 1).setDepth(ringImg.depth + dd);
+                    startBobbing();
+                } };
+                (targetPool.bathObjs = targetPool.bathObjs || []).push(bathObj);
+                slideTw = selfRef.tweens.add({
                     targets: yokai, x: bx, y: baseY, duration: 500, ease: 'Sine.easeOut',
                     onComplete: () => {
-                        if (!yokai.active || !waterImg.active) return;
-                        bathTw.push(selfRef.tweens.add({ targets: yokai, y: baseY - 2.5, duration: 1250, yoyo: true, repeat: -1, ease: 'Sine.easeInOut', delay: ph * 1250 }));
-                        yokai.setAngle(-2 + ph * 4);
-                        bathTw.push(selfRef.tweens.add({ targets: yokai, angle: ph < 0.5 ? 2 : -2, duration: 1800 + ph * 600, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' }));
-                        ringImg.setScale(0.7);
-                        if (userSettings.vfx) bathTw.push(selfRef.tweens.add({ targets: ringImg, scaleX: 1.15, scaleY: 1.15, alpha: { from: 0.55, to: 0 }, duration: 2200, repeat: -1, delay: ph * 1500, ease: 'Sine.easeOut' }));
+                        slideTw = null;
+                        if (!yokai.active || !waterImg.active || bathing) return;
+                        startBobbing();
                     }
                 });
                 selfRef.tweens.add({
@@ -3091,7 +3314,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.65" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.66" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
@@ -3116,6 +3339,9 @@ function create() {
         topup:        () => { if (!DEBUG_MODE || !isGameLoaded) return; premiumCoin += 50; updateUI(); showFloatingText(selfRef.scale.width/2, 80, '+50 💎', '#81ecec', '18px', true); },
         cancelBuild:  () => { if (!isGameLoaded) return; activeShopItem = null; hShow('hud-cancel', false); updateUI(); },
         openExped:    () => doExpedAction(),
+        toggleMove:   () => { if (!isGameLoaded || tutorialStep < 5) return; if (isMoveMode) exitMoveMode(); else enterMoveMode(); updateUI(); },
+        moveConfirm:  () => commitHeld(),
+        moveCancel:   (leave) => { if (!isGameLoaded) return; if (leave === true) exitMoveMode(); else if (held) cancelHeld(); },
 
         // 每日登入
         claimLogin: () => {
@@ -3429,6 +3655,7 @@ function update(time) {
     layoutPanels(); // 面板/固定 UI 跟著鏡頭 zoom 與視窗大小調整
 
     let now = Date.now();
+    if (selfRef.checkHeldAlive) { selfRef.checkHeldAlive(); selfRef.refreshReserveGfx(); }
     for (let i = 0; i < pools.length; i++) {
         let p = pools[i];
         if (p.state === 'building') {

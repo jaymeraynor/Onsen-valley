@@ -401,6 +401,16 @@ canvas {
     pointer-events: all;
 }
 
+/* 搬移確認 / 取消：底部中央 */
+#hud-move {
+    position: fixed;
+    bottom: 84px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 16px;
+    pointer-events: all;
+}
+#hud-move .hbtn { min-width: 64px; justify-content: center; font-size: 22px; }
+#hud-move .hbtn .hlabel { display: inline !important; }
+
 /* ── 手機 / 小螢幕 ─────────────────────────────────────── */
 @media (max-width: 480px), (max-height: 480px) {
     :root { --icon: 24px; --col-top: 84px; }  /* 圖示 1.5x */
