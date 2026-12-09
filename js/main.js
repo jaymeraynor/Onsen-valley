@@ -8,6 +8,12 @@ let currentQuest = null;
 let tutorialStep = 0; 
 let staff = { promoter: false, foreman: false };
 let selfRef, spawnTimerEvent, nightOverlay;
+// v1.0.72：泡湯時間拉長（玩家回饋：妖怪泡太短、畫面一直在動）。每位客人泡 20s ±3s（17–23s），同池離場錯開。
+// 一位客人佔池 ≈ 泡湯平均 20s + 走路約 2s = 22s（舊：8s + 2s = 10s）→ 每客收益 / 經驗乘 GUEST_YIELD_MULT = 22/10 = 2.2，
+// 讓「每池每分鐘」收益與舊版大致相同（只是客人更少、每位賺更多）。
+const SOAK_MS_BASE = 20000, SOAK_MS_JITTER = 3000, WALK_SEC_EST = 2;
+const GUEST_YIELD_MULT = (SOAK_MS_BASE / 1000 + WALK_SEC_EST) / 10;
+const MAX_RESERVED_PER_POOL = 1; // 同一池「正在走路前往」最多 1 位，避免一口氣塞滿
 let isBuildMode = true; // global so HTML UI can read it
 let isMoveMode = false; // v1.0.66：搬移模式（與建造/拆除互斥；由 refreshBuildBtn / GameAPI 使用）
 let activeShopItem = null, timeMode = 'auto', activeExpedition = null;
@@ -746,7 +752,7 @@ function hText(id, txt) {
 }
 function setHicon(id, name) {
     let img = hEl(id) && hEl(id).querySelector('img.hicon');
-    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.71`;
+    if (img && img.src.indexOf(`icon_${name}.webp`) < 0) img.src = `img/ui/icon_${name}.webp?v=1.0.72`;
 }
 // 時間牌子：自動時用時鐘圖示；手動日/夜沒有對應 PNG，改顯示 ☀️/🌙 emoji
 function setTimeIcon(manual) {
@@ -1783,9 +1789,9 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.71'));
+    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.72'));
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
-    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.71', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
+    this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.72', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
     let g = this.make.graphics({x: 0, y: 0, add: false});
     
@@ -3714,6 +3720,7 @@ function create() {
         let walls = guestBlockSet();
         townNpcs.forEach(n => {
             if (n.tw || !n.obj.visible) return;
+            if (Math.random() < 0.5) return; // v1.0.72：村民每次只有一半機率動，減少畫面「不停移動」
             let moves = [ {x:0,y:-1}, {x:0,y:1}, {x:-1,y:0}, {x:1,y:0} ];
             Phaser.Utils.Array.Shuffle(moves);
             let st = npcPickStep(n.gx, n.gy, walls, moves);
@@ -3730,7 +3737,12 @@ function create() {
     spawnTimerEvent = this.time.addEvent({ delay: 1500, callback: () => {
         if(!isGameLoaded) return;
         let nowT = Date.now();
-        let availablePools = pools.filter(p => p.state === 'active' && (p.occupants + p.reserved) < p.maxOccupants && !(p.spawnFailUntil && nowT < p.spawnFailUntil));
+        // v1.0.72：只挑「active（升級/拆除排隊中不算）、未滿（occupants+reserved < max）、同池在路上的 < MAX_RESERVED_PER_POOL」的池；
+        // 整島同時在路上的客人 ≤ max(2, 活躍池數)，減少畫面同時走動的妖怪。
+        let activeCnt = 0, walkingCnt = 0;
+        pools.forEach(p => { if (p.state === 'active') activeCnt++; walkingCnt += (p.reserved || 0); });
+        if (walkingCnt >= Math.max(2, activeCnt)) return;
+        let availablePools = pools.filter(p => p.state === 'active' && (p.occupants + p.reserved) < p.maxOccupants && (p.reserved || 0) < MAX_RESERVED_PER_POOL && !(p.spawnFailUntil && nowT < p.spawnFailUntil));
         if (availablePools.length === 0) return; 
         let targetPool = Phaser.Utils.Array.GetRandom(availablePools);
         // Start from a walkable tile on the same island as the pool (findPath can't cross ocean)
@@ -3757,10 +3769,11 @@ function create() {
 
         const onArrive = function() {
                 targetPool.reserved--; targetPool.occupants++;
+                const soakMs = SOAK_MS_BASE + Math.floor((Math.random() * 2 - 1) * SOAK_MS_JITTER); // 17000–23000ms
                 
                 let affectionBubble = null;
                 // v1.0.61：機率減半（0.20→0.10）；教學第 3 步（serve）若場上沒有可見的請求泡泡就必出一個
-                let reqChance = 0.10;
+                let reqChance = 0.10 * GUEST_YIELD_MULT; // v1.0.72：客人變少 2.2 倍 → 泡泡機率同比提高（每分鐘泡泡數與舊版相近）
                 if (tutorialStep === 2 && !liveBubbles.some(b => b.active && b.visible)) reqChance = 1.0;
                 if(Math.random() < reqChance) { 
                     let isMilk = Math.random() > 0.5;
@@ -3784,7 +3797,7 @@ function create() {
                         }
                         selfRef.time.delayedCall(50, () => { if(affectionBubble) { affectionBubble.destroy(); affectionBubble = null; } });
                     });
-                    selfRef.time.delayedCall(5000, () => { if(affectionBubble && affectionBubble.active) { affectionBubble.destroy(); affectionBubble = null; } });
+                    selfRef.time.delayedCall(Math.min(8000, soakMs - 3000), () => { if(affectionBubble && affectionBubble.active) { affectionBubble.destroy(); affectionBubble = null; } });
                 }
 
                 // v1.0.60：泡湯享受姿態（取代縮放）：沉入水面的 _bath 精靈 + 水線 + 漣漪 + 慢速上下晃/左右搖
@@ -3848,7 +3861,7 @@ function create() {
                     }
                 });
                 selfRef.tweens.add({
-                    targets: waterImg, alpha: 0.9, duration: 8000, // 計時用：泡湯 8 秒後離場
+                    targets: waterImg, alpha: 0.9, duration: soakMs, // 計時用：泡湯 17–23 秒後離場
                     onComplete: function onBathEnd() {
                         // v1.0.70：池正被拿起預覽時，泡湯者跟著預覽位置走——離場延後到放下/取消（座標回到正式格）後再做，絕不從預覽位置直接補間回舊入口
                         if (targetPool.moving && pools.indexOf(targetPool) >= 0) { selfRef.tweens.add({ targets: waterImg, alpha: 0.9, duration: 250, onComplete: onBathEnd }); return; }
@@ -3878,7 +3891,7 @@ function create() {
                         });
                         ssrBonus = Math.min(ssrBonus, 0.60);
                         let totalBonus = Math.min(envBonus + ssrBonus, 0.90);
-                        let baseYield = getYield(targetPool.level); let finalYield = Math.floor(baseYield * (1 + totalBonus));
+                        let baseYield = getYield(targetPool.level); let finalYield = Math.floor(baseYield * (1 + totalBonus) * GUEST_YIELD_MULT); // v1.0.72：× 2.2 補償泡湯變長；popup / score / exp 都用這個入帳值
 
                         score += finalYield; selfRef.addExp(Math.floor(finalYield * 0.1));
 
@@ -3995,12 +4008,14 @@ function create() {
 
     // ── 離線收益 ───────────────────────────────────────────────────
     // 估算公式（elapsedSec 已限制在 8 小時內）：
-    //   一位客人佔用池子約 10 秒（泡湯 5 來回 × 2 × 0.8s = 8s + 走路約 2s）
-    //   每池客人/秒 = maxOccupants / 10；全島客人出生上限 = 1 / 1.5s（spawn tick）
-    //   客人/秒 = min(Σ池子客人/秒, 1/1.5)；收益/客 = getYield(level) × (1 + 環境加成 + SSR 加成)
+    //   v1.0.72：一位客人佔用池子約 22 秒（泡湯平均 20s + 走路約 2s；舊版 8+2=10s）
+    //   每池客人/秒 = maxOccupants / 22；全島客人出生上限 = 1 / 1.5s（spawn tick）
+    //   客人/秒 = min(Σ池子客人/秒, 1/1.5)；收益/客 = getYield(level) × (1 + 環境加成 + SSR 加成) × GUEST_YIELD_MULT(2.2)
+    //   注意：吞吐下降後（客人/秒 為舊版 10/22），SPAWN_CAP 較少觸頂——池數約 3.3 倍才會碰到上限（舊版約 1.5 倍），
+    //   上限作用變成只在超大島才生效；並且因為每客收益 ×2.2，觸頂時的收益上限等同比例放大（每客 ×2.2、客數 ×10/22）。
     //   離線收益 = 線上估算 × 50% × elapsedSec（沿用線上的加成上限：環境 50%、SSR 60%、合計 90%）
     function calcOfflineEarnings(elapsedSec) {
-        const CYCLE_SEC = 10, SPAWN_CAP = 1 / 1.5, OFFLINE_RATE = 0.5;
+        const CYCLE_SEC = SOAK_MS_BASE / 1000 + WALK_SEC_EST, SPAWN_CAP = 1 / 1.5, OFFLINE_RATE = 0.5;
         let active = pools.filter(p => p.state === 'active');
         if (active.length === 0) return 0;
         let ssrBonus = 0;
@@ -4017,7 +4032,7 @@ function create() {
             });
             let bonus = Math.min(Math.min(envBonus, 0.50) + ssrBonus, 0.90);
             let g = p.maxOccupants / CYCLE_SEC;
-            guestRate += g; rawRate += g * Math.floor(getYield(p.level) * (1 + bonus));
+            guestRate += g; rawRate += g * Math.floor(getYield(p.level) * (1 + bonus) * GUEST_YIELD_MULT);
         });
         let scale = Math.min(1, SPAWN_CAP / guestRate); // 出生速率上限
         return Math.floor(rawRate * scale * OFFLINE_RATE * elapsedSec);
@@ -4104,7 +4119,7 @@ function create() {
             card.className = `gacha-card ${rarityClass}`;
             card.style.animationDelay = `${idx * 0.1}s`;
             let isNew = (results.filter(r => r.id === yokai.id).indexOf(yokai) === 0 && !yokai._wasUnlocked);
-            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.71" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
+            card.innerHTML = `<img src="img/sprites/${yokai.key}_card.webp?v=1.0.72" class="card-img" alt="" onerror="this.outerHTML='<div class=&quot;card-emoji&quot;>${yokai.emoji}</div>'"><div class="card-name">${yokai.name[currentLang]||yokai.name.en}</div><div class="card-rarity ${rarityClass}">${yokai.rarity} ${'★'.repeat(yokai.rarity==='SSR'?3:yokai.rarity==='SR'?2:1)}</div>${isNew?`<div class="card-new">${t('gachaNew')}</div>`:''}${yokai._refund?`<div class="card-new">+${yokai._refund}💎</div>`:''}`;
             area.appendChild(card);
         });
         // 更新保底計數
