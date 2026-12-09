@@ -13,7 +13,6 @@ let selfRef, spawnTimerEvent, nightOverlay;
 // 讓「每池每分鐘」收益與舊版大致相同（只是客人更少、每位賺更多）。
 const SOAK_MS_BASE = 20000, SOAK_MS_JITTER = 3000, WALK_SEC_EST = 2;
 const GUEST_YIELD_MULT = (SOAK_MS_BASE / 1000 + WALK_SEC_EST) / 10;
-const MAX_RESERVED_PER_POOL = 1; // 同一池「正在走路前往」最多 1 位，避免一口氣塞滿
 let isBuildMode = true; // global so HTML UI can read it
 let isMoveMode = false; // v1.0.66：搬移模式（與建造/拆除互斥；由 refreshBuildBtn / GameAPI 使用）
 let activeShopItem = null, timeMode = 'auto', activeExpedition = null;
@@ -3737,12 +3736,9 @@ function create() {
     spawnTimerEvent = this.time.addEvent({ delay: 1500, callback: () => {
         if(!isGameLoaded) return;
         let nowT = Date.now();
-        // v1.0.72：只挑「active（升級/拆除排隊中不算）、未滿（occupants+reserved < max）、同池在路上的 < MAX_RESERVED_PER_POOL」的池；
-        // 整島同時在路上的客人 ≤ max(2, 活躍池數)，減少畫面同時走動的妖怪。
-        let activeCnt = 0, walkingCnt = 0;
-        pools.forEach(p => { if (p.state === 'active') activeCnt++; walkingCnt += (p.reserved || 0); });
-        if (walkingCnt >= Math.max(2, activeCnt)) return;
-        let availablePools = pools.filter(p => p.state === 'active' && (p.occupants + p.reserved) < p.maxOccupants && (p.reserved || 0) < MAX_RESERVED_PER_POOL && !(p.spawnFailUntil && nowT < p.spawnFailUntil));
+        // v1.0.72：只挑「active（升級/拆除排隊中不算）、未滿（occupants+reserved < max）」的池；不限制在途人數，避免長步行路線讓空位閒置、線上收入下降。
+        // 走動妖怪減少改靠泡湯拉長（同池客人吞吐降為 10/22）與村民 50% 移動機率。
+        let availablePools = pools.filter(p => p.state === 'active' && (p.occupants + p.reserved) < p.maxOccupants && !(p.spawnFailUntil && nowT < p.spawnFailUntil));
         if (availablePools.length === 0) return; 
         let targetPool = Phaser.Utils.Array.GetRandom(availablePools);
         // Start from a walkable tile on the same island as the pool (findPath can't cross ocean)
