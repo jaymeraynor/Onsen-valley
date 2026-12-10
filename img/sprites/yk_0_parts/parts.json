@@ -1,0 +1,120 @@
+{
+ "id": 0,
+ "src": "yk_0_card.webp",
+ "canvas": [
+  192,
+  184
+ ],
+ "scaleToBase": 0.5208,
+ "note": "x,y = top-left of the cropped part on the 192x184 source canvas; pivot in the same canvas coords; draw in order (back to front). Base sprite yk_0.webp is 100x96 = this canvas * scaleToBase; base origin (0.5,1) = canvas point (96,184).",
+ "parts": [
+  {
+   "name": "tail_back",
+   "file": "tail_back.webp",
+   "x": 67,
+   "y": 0,
+   "w": 68,
+   "h": 97,
+   "pivot": [
+    113,
+    106
+   ]
+  },
+  {
+   "name": "tail_mid",
+   "file": "tail_mid.webp",
+   "x": 115,
+   "y": 10,
+   "w": 66,
+   "h": 93,
+   "pivot": [
+    113,
+    106
+   ]
+  },
+  {
+   "name": "leg_front_far",
+   "file": "leg_front_far.webp",
+   "x": 26,
+   "y": 120,
+   "w": 23,
+   "h": 58,
+   "pivot": [
+    37,
+    126
+   ]
+  },
+  {
+   "name": "leg_back_far",
+   "file": "leg_back_far.webp",
+   "x": 74,
+   "y": 118,
+   "w": 27,
+   "h": 55,
+   "pivot": [
+    87,
+    124
+   ]
+  },
+  {
+   "name": "body",
+   "file": "body.webp",
+   "x": 0,
+   "y": 85,
+   "w": 129,
+   "h": 65,
+   "pivot": [
+    70,
+    120
+   ]
+  },
+  {
+   "name": "leg_back_near",
+   "file": "leg_back_near.webp",
+   "x": 101,
+   "y": 118,
+   "w": 28,
+   "h": 59,
+   "pivot": [
+    114,
+    124
+   ]
+  },
+  {
+   "name": "leg_front_near",
+   "file": "leg_front_near.webp",
+   "x": 46,
+   "y": 120,
+   "w": 27,
+   "h": 64,
+   "pivot": [
+    58,
+    128
+   ]
+  },
+  {
+   "name": "tail_front",
+   "file": "tail_front.webp",
+   "x": 118,
+   "y": 58,
+   "w": 74,
+   "h": 97,
+   "pivot": [
+    113,
+    106
+   ]
+  },
+  {
+   "name": "head",
+   "file": "head.webp",
+   "x": 0,
+   "y": 13,
+   "w": 69,
+   "h": 88,
+   "pivot": [
+    44,
+    92
+   ]
+  }
+ ]
+}
