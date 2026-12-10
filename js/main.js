@@ -1721,7 +1721,7 @@ function undoSpacingMigration(res) {
 //          terrainOverrides、score（+退款）、landBought（價格曲線用的「買來的格數」）、terrainVersion = 3。
 //  · 池、裝飾、妖怪、寶石、等級、任務、questStats 一概不碰（建物位置不變，所以不會刪也不會搬）。
 // 退款規則：主島上「舊存檔買下、且不在舊免費起始區(±30)、遷移後又被重新上鎖」的格 = lost；
-//   refund = Σ_{i=0..lost-1} getTileExpandCost(landBought + i)，即「照新價格把這些地一格一格買回來要花多少」——買回來剛好不虧。
+//   refund = 最貴的 k 次舊價購買之和 Σ_{i=E-k..E-1} getTileExpandCost_legacy(i)（E = questStats.expandCount；缺漏則 i=0..k-1）——永不低於原購買價。
 // 已是 v3 → 直接回傳 null（冪等；呼叫端不會重跑）。回傳 { refund, lost, landBought, unreachable }。
 const OLD_START_HALF = 30;
 function islandIndexOfTile(x, y) { // 該格屬於哪座島（以島心距離 <= 半徑+12 判斷；各島互不重疊）
@@ -1778,6 +1778,61 @@ function migrateTerrainV3(data) {
         }
         return seen;
     };
+    const oldSetAll = new Set(oldTiles.map(t => K(t[0], t[1])));
+    // 舊規則下「本來走得到」的格：舊解鎖集合（舊地形資訊不在了，除圍欄/非路裝飾/池封鎖外一律視為可走），從舊免費起始區(±30)出發，同樣 8 向不切角
+    const oldComp = (() => {
+        const walls = blockSet(), ok = (x, y) => inMap(x, y) && oldSetAll.has(K(x, y)) && !walls.has(K(x, y)), seen = new Set(), q = [];
+        for (let y = centerGrid - OLD_START_HALF; y <= centerGrid + OLD_START_HALF; y++) for (let x = centerGrid - OLD_START_HALF; x <= centerGrid + OLD_START_HALF; x++) if (ok(x, y)) { seen.add(K(x, y)); q.push([x, y]); }
+        for (let h = 0; h < q.length; h++) {
+            let [cx, cy] = q[h];
+            for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                let nx = cx + dx, ny = cy + dy;
+                if (!ok(nx, ny) || seen.has(K(nx, ny))) continue;
+                if (dx && dy && (!ok(cx, ny) || !ok(nx, cy))) continue;
+                seen.add(K(nx, ny)); q.push([nx, ny]);
+            }
+        }
+        return seen;
+    })();
+    const wasReach = pool => { // 這座池遷移前是否走得到：入口格或其 8 鄰格在舊可達集合內
+        let acc = poolAccessTile(pool, { pools: P, decors: D });
+        if (acc && oldComp.has(K(acc.x, acc.y))) return true;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if ((dx || dy) && oldComp.has(K(pool.gridX + dx, pool.gridY + dy))) return true;
+        return false;
+    };
+    // Dijkstra（4 向）：已可走 1、未解鎖草地 2、山/河 5、舊解鎖的沙/村莊格 8；封鎖集合、海不可通過。終點 = 任一已連到起始區的可走格。
+    // oldMode：只走「舊解鎖集合 ∪ 目前已解鎖」的格、不設範圍（繞過長圍欄也找得到）；否則（舊本來就不通的池）在起始區周圍 ±10 內找任何陸地。
+    const hpush = (heap, it) => { heap.push(it); let i = heap.length - 1; while (i > 0) { let p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+    const hpop = heap => { let top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { let l = 2 * i + 1, r = l + 1, m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+    const connect = (acc, comp, walls, oldMode) => {
+        const x0 = Math.min(acc.x, centerGrid - START_HALF) - 10, x1 = Math.max(acc.x, centerGrid + START_HALF) + 10, y0 = Math.min(acc.y, centerGrid - START_HALF) - 10, y1 = Math.max(acc.y, centerGrid + START_HALF) + 10;
+        const dist = new Map([[K(acc.x, acc.y), 0]]), prev = new Map(), done = new Set(), heap = [[0, acc.x, acc.y]];
+        let goal = -1;
+        while (heap.length) {
+            let [d, x, y] = hpop(heap), k = K(x, y);
+            if (done.has(k)) continue; done.add(k);
+            if (comp.has(k)) { goal = k; break; }
+            [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([dx, dy]) => {
+                let nx = x + dx, ny = y + dy, nk = K(nx, ny);
+                if (!inMap(nx, ny) || done.has(nk) || walls.has(nk)) return;
+                let t = mapData[ny][nx], st = t.status, w, inOld = oldSetAll.has(nk);
+                if (oldMode) { if (!inOld && !t.unlocked) return; } else if (nx < x0 || ny < y0 || nx > x1 || ny > y1) return;
+                if (!isLand(st)) return;
+                if (st === -6 && !(oldMode && inOld)) return;
+                if (t.unlocked && (st === 0 || st === -1)) w = 1; else if (isTerr(st)) w = 5; else if (st === -6) w = 8; else w = 2;
+                if (islandIndexOfTile(nx, ny) !== 0) return;
+                let nd = d + w;
+                if (!dist.has(nk) || nd < dist.get(nk)) { dist.set(nk, nd); prev.set(nk, k); hpush(heap, [nd, nx, ny]); }
+            });
+        }
+        if (goal < 0) return false;
+        for (let k = goal; k !== undefined; k = prev.get(k)) {
+            let x = k % n, y = (k - x) / n;
+            if (!mapData[y][x].unlocked) { clearTerrain(x, y, mapData[y][x].status === -6); mapData[y][x].unlocked = true; keep.add(k); }
+        }
+        return true;
+    };
     const order = P.map((p, i) => i).sort((a, b) => (Math.hypot(P[a].gridX - centerGrid, P[a].gridY - centerGrid) - Math.hypot(P[b].gridX - centerGrid, P[b].gridY - centerGrid)) || (a - b));
     for (let oi = 0; oi < order.length; oi++) {
         let pool = P[order[oi]];
@@ -1787,33 +1842,29 @@ function migrateTerrainV3(data) {
         if (!acc) { unreachable.push(order[oi]); continue; } // 本來就沒有任何入口（舊規則下的過擠池）：維持原狀
         let walls = blockSet(), comp = startComp(walls);
         if (comp.has(K(acc.x, acc.y))) continue;
-        // Dijkstra（4 向）：已可走 1、未解鎖草地 2、山/河 5；封鎖集合、海/沙/村莊不可通過。終點 = 任一已連到起始區的可走格
-        const x0 = Math.min(acc.x, centerGrid - START_HALF) - 10, x1 = Math.max(acc.x, centerGrid + START_HALF) + 10, y0 = Math.min(acc.y, centerGrid - START_HALF) - 10, y1 = Math.max(acc.y, centerGrid + START_HALF) + 10;
-        const dist = new Map([[K(acc.x, acc.y), 0]]), prev = new Map(), done = new Set(), heap = [[0, acc.x, acc.y]];
-        const hpush = it => { heap.push(it); let i = heap.length - 1; while (i > 0) { let p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
-        const hpop = () => { let top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { let l = 2 * i + 1, r = l + 1, m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
-        let goal = -1;
-        while (heap.length) {
-            let [d, x, y] = hpop(), k = K(x, y);
-            if (done.has(k)) continue; done.add(k);
-            if (comp.has(k)) { goal = k; break; }
-            [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([dx, dy]) => {
-                let nx = x + dx, ny = y + dy, nk = K(nx, ny);
-                if (nx < x0 || ny < y0 || nx > x1 || ny > y1 || !inMap(nx, ny) || done.has(nk) || walls.has(nk)) return;
-                let st = mapData[ny][nx].status, w;
-                if (!isLand(st) || st === -6) return;
-                if (mapData[ny][nx].unlocked && (st === 0 || st === -1)) w = 1; else if (isTerr(st)) w = 5; else w = 2;
-                if (islandIndexOfTile(nx, ny) !== 0) return;
-                let nd = d + w;
-                if (!dist.has(nk) || nd < dist.get(nk)) { dist.set(nk, nd); prev.set(nk, k); hpush([nd, nx, ny]); }
-            });
-        }
-        if (goal < 0) { unreachable.push(order[oi]); continue; }
-        for (let k = goal; k !== undefined; k = prev.get(k)) {
-            let x = k % n, y = (k - x) / n;
-            if (!mapData[y][x].unlocked) { clearTerrain(x, y, false); mapData[y][x].unlocked = true; keep.add(k); }
-        }
+        if (!connect(acc, comp, walls, true) && !connect(acc, comp, walls, false)) unreachable.push(order[oi]);
     }
+    // 最後驗證：遷移前走得到的池，遷移後一定要走得到（真實規則）。不行就先補舊路線，再不行就保留舊可達集合的全部主島格；仍不行 → 丟例外（呼叫端照舊存檔載入，不提交 v3）
+    const mustReach = [];
+    for (let oi = 0; oi < order.length; oi++) { let pool = P[order[oi]]; if (islandIndexOfTile(pool.gridX, pool.gridY) === 0 && wasReach(pool)) mustReach.push(pool); }
+    const lostPools = () => {
+        invalidatePoolEntries();
+        let walls = blockSet(), comp = startComp(walls);
+        return mustReach.filter(pool => { let acc = poolAccessTile(pool, { pools: P, decors: D }); return !acc || !comp.has(K(acc.x, acc.y)); });
+    };
+    let bad = lostPools();
+    for (let i = 0; i < bad.length; i++) {
+        invalidatePoolEntries();
+        let acc = poolAccessTile(bad[i], { pools: P, decors: D });
+        if (!acc) continue;
+        let walls = blockSet(); connect(acc, startComp(walls), walls, true);
+    }
+    bad = bad.length ? lostPools() : bad;
+    if (bad.length) {
+        oldComp.forEach(k => { let x = k % n, y = (k - x) / n; if (islandIndexOfTile(x, y) === 0 && !mapData[y][x].unlocked && isLand(mapData[y][x].status)) { clearTerrain(x, y, mapData[y][x].status === -6); mapData[y][x].unlocked = true; keep.add(k); } });
+        bad = lostPools();
+    }
+    if (bad.length) throw new Error('migrateTerrainV3: ' + bad.length + ' pool(s) would lose reachability');
     invalidatePoolEntries();
     // 3) 回寫 data：主島 = mapData 目前已解鎖者（起始區 ∪ 保留 ∪ 步道）；其他島原封不動
     oldTiles.forEach(t => { if (islandIndexOfTile(t[0], t[1]) > 0) clearTerrain(t[0], t[1], false); }); // 衛星島已解鎖的格：新地形若有山/河（河網隨主島變動）改成草地
@@ -1831,7 +1882,9 @@ function migrateTerrainV3(data) {
         else if (isl > 0 && Math.max(Math.abs(x - centerGrid - islandDatabase[isl].cx), Math.abs(y - centerGrid - islandDatabase[isl].cy)) > ISLAND_START_HALF) satBought++;
     });
     const landBought = keptBought + satBought;
-    let refund = 0; for (let i = 0; i < lost; i++) refund += getTileExpandCost(landBought + i);
+    // 退款：舊存檔沒有逐格購買紀錄 → 保守起見退「最貴的那 k 次購買」（舊價 floor(500+400i)，i = 第幾次買）：Σ i=E-k..E-1；E 缺漏/0 時退回 i=0..k-1
+    const E = Math.max(0, Math.floor((data.questStats && data.questStats.expandCount) || 0)), kk = E > 0 ? Math.min(lost, E) : lost;
+    let refund = 0; for (let i = (E > 0 ? E - kk : 0); i < (E > 0 ? E : kk); i++) refund += getTileExpandCost_legacy(i);
     // 舊的地形覆寫：衛星島的保留；主島的重算（新地形下只有真正被改成草地的格）
     const ov = [], ovSeen = new Set();
     (Array.isArray(data.terrainOverrides) ? data.terrainOverrides : []).forEach(t => { if (inMap(t[0], t[1]) && islandIndexOfTile(t[0], t[1]) !== 0 && !ovSeen.has(K(t[0], t[1]))) { ovSeen.add(K(t[0], t[1])); ov.push([t[0], t[1]]); } });

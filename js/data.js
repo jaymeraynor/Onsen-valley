@@ -216,6 +216,8 @@ function getYield(level) { return Math.floor(15 * Math.pow(1.5, level - 1)); }
 // v1.0.73：起始區縮成 9x9 後玩家會買很多格 → 便宜起步、緩慢成長、封頂。count = 目前地圖上「買來的」土地格數（landBought）。
 // 100 + 20n + 0.5n²（取整到 10）：第 1 格 100、第 10 格 350、第 20 格 700、第 40 格 1700，n >= 53 封頂 2500。
 function getTileExpandCost(count) { return Math.min(2500, Math.round((100 + 20 * count + 0.5 * count * count) / 10) * 10); }
+// v1.0.73 之前的舊價格曲線（第 n 次購買，n 從 0 起）：遷移退款專用。
+function getTileExpandCost_legacy(n) { return Math.floor(500 + 400 * n); }
 function getCapacity(level) { return Math.floor(1 + level / 3); } 
 
 function findPath(startX, startY, endX, endY, map, size, decors) {
