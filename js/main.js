@@ -1164,6 +1164,78 @@ for (let i = 0; i < 10; i++) PX_SPRITES.push('yk_' + i, 'yk_' + i + '_bath');
 // 所有世界貼圖以 2x 解析度繪製，顯示時乘 1/ART_RES；版面（64x32 格、深度、位置）不變
 const ART_RES = 2;
 const ART_S = 1 / ART_RES;
+// --- [部件骨架動畫] 只有 YK_RIGS 內有部件美術的妖怪使用；其餘妖怪維持舊的單張精靈 ---
+// 部件由 192x184 原畫布裁出：x,y=左上角、p=旋轉軸（畫布座標）；陣列順序即由後到前的繪製順序。
+const YK_RIG_VER = '1.0.72';
+const YK_RIGS = { 0: { base: [96, 184], baseW: 100, parts: [
+    { n: 'tail_back', x: 67, y: 0, w: 68, h: 97, p: [113, 106] },
+    { n: 'tail_mid', x: 115, y: 10, w: 66, h: 93, p: [113, 106] },
+    { n: 'leg_front_far', x: 26, y: 120, w: 23, h: 58, p: [37, 126] },
+    { n: 'leg_back_far', x: 74, y: 118, w: 27, h: 55, p: [87, 124] },
+    { n: 'body', x: 0, y: 85, w: 129, h: 65, p: [70, 120] },
+    { n: 'leg_back_near', x: 101, y: 118, w: 28, h: 59, p: [114, 124] },
+    { n: 'leg_front_near', x: 46, y: 120, w: 27, h: 64, p: [58, 128] },
+    { n: 'tail_front', x: 118, y: 58, w: 74, h: 97, p: [113, 106] },
+    { n: 'head', x: 0, y: 13, w: 69, h: 88, p: [44, 92] } ] } };
+for (const id in YK_RIGS) YK_RIGS[id].parts.forEach(p => PX_SPRITES.push('yk_' + id + '_p_' + p.n)); // 部件圖與一般貼圖同流程載入
+// RIGPOSE_START
+// 純數學（無 Phaser）：回傳部件相對基準姿勢的 { angleDeg(順時針為正，翻轉前), dy(畫布px，負=向上), scaleY }
+// tSec=秒（含個體相位）；walkAmt 0=站立 1=行走；tailPh=尾巴相位累加器（省略時以 tSec 推算）
+function rigPose(name, tSec, walkAmt, tailPh) {
+    const TAU = Math.PI * 2, lerp = (a, b, k) => a + (b - a) * k;
+    const w = TAU * tSec / 0.5, bob = Math.abs(Math.sin(w)) * 3 * walkAmt, breathe = (1 - walkAmt) * Math.sin(TAU * tSec / 2.4) * 0.02;
+    let angleDeg = 0, dy = 0, scaleY = 1;
+    if (name.indexOf('leg_') === 0) {
+        const ph = (name === 'leg_front_near' || name === 'leg_back_far') ? 0 : Math.PI;
+        angleDeg = Math.sin(w + ph) * 16 * walkAmt; dy = -0.4 * bob;
+    } else if (name === 'body') { dy = -bob; scaleY = 1 + breathe; }
+    else if (name === 'head') { angleDeg = walkAmt * Math.sin(2 * w + 0.6) * 2.5 + (1 - walkAmt) * Math.sin(TAU * tSec / 2.4 + 1) * 1.5; dy = -bob - breathe * 30; }
+    else if (name.indexOf('tail_') === 0) {
+        const k = name === 'tail_back' ? 0 : name === 'tail_mid' ? 1 : 2, amp = lerp(3 + k, 5 + 1.5 * k, walkAmt);
+        const ph = tailPh !== undefined ? tailPh : TAU * tSec / lerp(2.0, 0.9, walkAmt);
+        angleDeg = Math.sin(ph - 0.7 * k) * amp; dy = -bob;
+    }
+    return { angleDeg, dy, scaleY };
+}
+// RIGPOSE_END
+// 場景內的活動骨架；由 update() 統一驅動（零 tween）
+const ykRigs = [];
+function makeYokaiRig(scene, sprite, id, baseKey) {
+    const def = YK_RIGS[id];
+    if (!def || !def.parts.every(p => scene.textures.exists('px_yk_' + id + '_p_' + p.n))) return null; // 缺任何部件 → 沿用舊精靈
+    const S = ART_S * def.baseW / 192, imgs = {};
+    const ct = scene.add.container(sprite.x, sprite.y).setScale(S).setVisible(false);
+    def.parts.forEach(p => {
+        let im = scene.add.image(p.p[0] - def.base[0], p.p[1] - def.base[1], 'px_yk_' + id + '_p_' + p.n).setOrigin((p.p[0] - p.x) / p.w, (p.p[1] - p.y) / p.h);
+        ct.add(im); imgs[p.n] = { im, y0: im.y };
+    });
+    const r = { sprite, ct, imgs, baseKey, S, off: Math.random() * 10, walk: 0, tailPh: Math.random() * 6.28, lastX: sprite.x, lastY: sprite.y, lastMove: -1e9, lastT: 0, on: true };
+    sprite.setVisible(false); // 走路貼圖由骨架代畫；update 會在貼圖換成泡湯等姿勢時把精靈顯示回來
+    ykRigs.push(r);
+    sprite.once('destroy', () => { let i = ykRigs.indexOf(r); if (i >= 0) ykRigs.splice(i, 1); ct.destroy(); });
+    return r;
+}
+function updateYokaiRigs(time) {
+    if (!ykRigs.length) return;
+    const view = selfRef.cameras.main.worldView, M = 80;
+    for (let i = 0; i < ykRigs.length; i++) {
+        const r = ykRigs[i], sp = r.sprite, dt = Math.min(100, Math.max(0, time - r.lastT)); r.lastT = time;
+        const moved = Math.abs(sp.x - r.lastX) + Math.abs(sp.y - r.lastY) > 0.05; r.lastX = sp.x; r.lastY = sp.y;
+        if (moved) r.lastMove = time;
+        // 只有顯示一般走路貼圖時才用骨架；泡湯（_bath 貼圖）等其他狀態仍畫原圖
+        const rigOn = sp.active && sp.texture.key === r.baseKey && sp.scaleX === ART_S && sp.angle === 0;
+        if (rigOn !== r.on) { r.on = rigOn; sp.setVisible(!rigOn); }
+        const inView = rigOn && sp.alpha > 0 && sp.x > view.x - M && sp.x < view.right + M && sp.y > view.y - M && sp.y < view.bottom + 2 * M;
+        r.ct.setVisible(inView);
+        if (!inView) continue;
+        const target = time - r.lastMove < 100 ? 1 : 0;
+        r.walk += Math.sign(target - r.walk) * Math.min(Math.abs(target - r.walk), dt / 150);
+        const t = time / 1000 + r.off, tau = Math.PI * 2;
+        r.tailPh += dt / 1000 * tau / (2.0 + (0.9 - 2.0) * r.walk);
+        r.ct.setPosition(sp.x, sp.y).setDepth(sp.depth).setAlpha(sp.alpha).setScale(sp.flipX ? -r.S : r.S, r.S);
+        for (const n in r.imgs) { const o = r.imgs[n], q = rigPose(n, t, r.walk, r.tailPh); o.im.setAngle(q.angleDeg).setY(o.y0 + q.dy).setScale(1, q.scaleY); }
+    }
+}
 // 磚菱形左右頂點所在的貼圖像素列（2x 貼圖像素）。
 // v1.0.69：*_sunk 為去掉土/石側面的新圖，量測值 = 頂面菱形左右頂點列（lv1 35 / lv2 46 / lv3 52 / lv4 55 / lv5 64 / 工地 116）；
 // 舊圖(px_pool_lvN)的 lv3–5 數值其實是圍籬最寬列，只留作載入失敗時的退路。
@@ -1788,7 +1860,7 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => this.load.image('px_' + n, 'img/sprites/' + n + '.webp?v=1.0.72'));
+    PX_SPRITES.forEach(n => { let m = /^yk_(\d+)_p_(.+)$/.exec(n); this.load.image('px_' + n, m ? 'img/sprites/yk_' + m[1] + '_parts/' + m[2] + '.webp?v=' + YK_RIG_VER : 'img/sprites/' + n + '.webp?v=1.0.72'); });
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
     this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.72', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
@@ -3762,6 +3834,7 @@ function create() {
         if (yokaiTex !== dbEntry.key) yokai.setScale(ART_S); else yokai.setScale(1); // px 貼圖為 2x；程序貼圖維持 scale 1
 
         if (dbEntry.id === 3) yokai.setAlpha(0.7);
+        if (yokaiTex !== dbEntry.key) makeYokaiRig(selfRef, yokai, dbEntry.id, yokaiTex); // 有部件美術的妖怪（目前只有 id 0）走骨架動畫；其餘 null
 
         const onArrive = function() {
                 targetPool.reserved--; targetPool.occupants++;
@@ -4480,6 +4553,7 @@ function update(time) {
     if (!isGameLoaded) return; 
     layoutPanels(); // 面板/固定 UI 跟著鏡頭 zoom 與視窗大小調整
 
+    updateYokaiRigs(time);
     let now = Date.now();
     if (selfRef.checkHeldAlive) { selfRef.checkHeldAlive(); selfRef.refreshReserveGfx(); }
     for (let i = 0; i < pools.length; i++) {
