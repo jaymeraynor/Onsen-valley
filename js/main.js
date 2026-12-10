@@ -20,6 +20,7 @@ let ownedYokais = [];
 let liveBubbles = []; // 頭上的🍡/🍼（教學手指用）
 let bathWisps = [], bathTexts = [];
 let unlockedIslands = [0];
+let landBought = 0; // v1.0.73：目前地圖上「買來的」土地格數（擴地價格曲線用；起始區不算）。questStats.expandCount 只給任務用，不再決定價格
 
 // ── 每日登入 & 召喚系統 ─────────────────────────────────────────────
 let offlineElapsedSec = 0, pendingOffline = null;
@@ -99,7 +100,10 @@ function fbm(x, y, s) { // 3 octaves, 0..1; domain rotated to hide value-noise l
     let rx = x * 0.8 - y * 0.6, ry = x * 0.6 + y * 0.8;
     return vnoise(rx, ry, s) * 0.57 + vnoise(rx * 2.03, ry * 2.03, s + 17) * 0.29 + vnoise(rx * 4.11, ry * 4.11, s + 31) * 0.14;
 }
-const MT_SCALE = 20.0, MT_RIDGE = 0.86, MT_REGION = 0.52, MT_COAST = 14, START_HALF = 30, START_MARGIN = 3;
+// v1.0.73：主島起始區縮成 9x9（半徑 4），緊貼北側（螢幕上方）一道必有的山脈 + 瀑布，讓新手一眼看到「可擴地、前面有山」。
+// 起始區之外 START_GAP 格（2 格草地帶、可購買）後才是山脊；MAIN_CLEAR = 起始區外多少格內不得出現「自然生成」的山/河（強制山脊除外）。
+const MT_SCALE = 20.0, MT_RIDGE = 0.86, MT_REGION = 0.52, MT_COAST = 14, START_HALF = 4, START_MARGIN = 3;
+const MAIN_CLEAR = 7, START_GAP = 2, RIDGE_THICK = 4, RIDGE_MIN_S = -4, RIDGE_MAX_W = 9;
 const RIVERS_PER_R = 1 / 25, RIVER_MIN_SPACING = 18, RIVER_MAX_LEN = 500;
 function inStart(x, y, m) { m = m || 0; return Math.abs(x - centerGrid) <= START_HALF + m && Math.abs(y - centerGrid) <= START_HALF + m; }
 // 每座島的起始區（主島 START_HALF；衛星島 5x5 = 半徑 2）：山與河不得佔用，島嶼解鎖時 5x5 一定可建造
@@ -114,7 +118,7 @@ function inIslandStart(x, y, m) {
 }
 
 // 河流：以「山前」為瀑布起點，沿大致向外的方向蜿蜒走到海或併入另一條河
-function walkRiver(sx, sy, icx, icy, sN) {
+function walkRiver(sx, sy, icx, icy, sN, allowDead) { // allowDead：走進死路時回傳目前路徑（≥4 格；末端以小池收尾），只給強制瀑布用
     let path = [[sx, sy]], seen = new Set([sy * gridSize + sx]);
     let x = sx, y = sy;
     const NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -140,7 +144,7 @@ function walkRiver(sx, sy, icx, icy, sN) {
             let s = (nx - x) * dx + (ny - y) * dy + hash2(nx, ny, sN + 404) * 0.15;
             if (s > bestS) { bestS = s; bx = nx; by = ny; }
         }
-        if (bx < 0) return null;
+        if (bx < 0) return allowDead && path.length >= 4 ? path : null;
         x = bx; y = by; path.push([x, y]); seen.add(y * gridSize + x);
     }
     return null;
@@ -163,6 +167,24 @@ function carveRivers(sN, seed) {
             let j = Math.floor(rr() * (i + 1)); let tmp = cands[i]; cands[i] = cands[j]; cands[j] = tmp;
         }
         let made = [];
+        if (island.id === 0) { // v1.0.73：起始區北側山脊前一定要有一條瀑布 + 河（確定性：|u-v|≈3 的位置最先試，走不出去就換下一個）
+            want++;
+            let fc = [], R = START_HALF + START_GAP + RIDGE_THICK + 6;
+            for (let ty = centerGrid - R; ty <= centerGrid + R; ty++) for (let tx = centerGrid - R; tx <= centerGrid + R; tx++) {
+                if (mapData[ty][tx].status !== 0) continue;
+                let u = tx - centerGrid, v = ty - centerGrid, d = Math.max(Math.abs(u), Math.abs(v)) - START_HALF;
+                if (d < START_GAP || d > START_GAP + 1 || u + v > RIDGE_MIN_S + 2 || inIslandStart(tx, ty, 1)) continue;
+                if (mapData[ty - 1][tx].status === -2 || mapData[ty][tx - 1].status === -2) fc.push([tx, ty, Math.abs(Math.abs(u - v) - 3) + hash2(tx, ty, sN + 600) * 0.5]);
+            }
+            fc.sort((a, b) => a[2] - b[2]);
+            // 先試最靠近中軸的前 10 個位置（完整河 → 允許死路小池），再試全部候選，確保瀑布盡量落在畫面中央的山脊前
+            for (let pass = 0; pass < 4 && !made.length; pass++) for (let k = 0; k < fc.length && k < (pass < 2 ? 10 : 80) && !made.length; k++) {
+                let path = walkRiver(fc[k][0], fc[k][1], icx, icy, sN, pass & 1);
+                if (!path) continue;
+                path.forEach((p, i) => { mapData[p[1]][p[0]].status = i === 0 ? -4 : -3; });
+                made.push([fc[k][0], fc[k][1]]);
+            }
+        }
         // 偏好內陸源頭（長河）：先取距島心 < 0.7r 者，再取全部
         let order = cands.filter(c => Math.hypot(c[2] - icx, c[3] - icy) < r * 0.7).concat(cands);
         for (let k = 0; k < order.length; k++) {
@@ -250,6 +272,147 @@ function assignMountainSprites() {
         }
     }
 }
+// ---- 地形生成（v1.0.73 起移到頂層，供遷移與測試使用）----
+// 起始區北側山脊（確定性，只由 mapSeed 決定）。螢幕座標 x=(gx-gy)*32, y=(gx+gy)*16，所以螢幕「上方」= gx+gy 變小（-x/-y 角）。
+// u,v = 相對島心的格座標；d = 到起始方框的切比雪夫距離。山脊 = 距起始區 START_GAP+1 .. START_GAP+厚度 格的環帶，
+// 只取北側（u+v <= RIDGE_MIN_S，且 |u-v| <= RIDGE_MAX_W，使山脈在畫面上集中於起始菱形上方），厚度與邊界用雜訊抖動。
+function startRidgeTile(x, y, sN) {
+    let u = x - centerGrid, v = y - centerGrid;
+    let d = Math.max(Math.abs(u), Math.abs(v)) - START_HALF;
+    if (d <= START_GAP) return false;
+    let thick = RIDGE_THICK + Math.round(vnoise(x / 5.0, y / 5.0, sN + 555) * 3 - 1);
+    if (d > START_GAP + thick) return false;
+    if (u + v > RIDGE_MIN_S + Math.round((vnoise(x / 4.0, y / 4.0, sN + 556) - 0.5) * 3)) return false;
+    if (Math.abs(u - v) > RIDGE_MAX_W + Math.round((vnoise(x / 4.0, y / 4.0, sN + 557) - 0.5) * 3)) return false;
+    return true;
+}
+function stampStartRidge(sN) {
+    let R = START_HALF + START_GAP + RIDGE_THICK + 6;
+    for (let y = centerGrid - R; y <= centerGrid + R; y++) for (let x = centerGrid - R; x <= centerGrid + R; x++) {
+        let t = mapData[y][x];
+        if (t.status === 0 && !inStart(x, y, START_GAP) && startRidgeTile(x, y, sN)) t.status = -2;
+    }
+}
+function generateNewMap() {
+    if (mapSeed === null) mapSeed = (Math.random() * 4294967296) >>> 0;
+    riverNet = null; // 河流網絡髒標記（地形重新生成）
+    let sN = mapSeed | 0;
+    mapData.length = 0;
+    // Fill everything with ocean
+    for (let y = 0; y < gridSize; y++) {
+        let row = [];
+        for (let x = 0; x < gridSize; x++) {
+            row.push({ status: -7, unlocked: false, isAdj: false });
+        }
+        mapData.push(row);
+    }
+
+    // Carve out each island with organic coastline noise
+    // deterministic sin/cos noise breaks up the diagonal straight edge
+    islandDatabase.forEach(island => {
+        let icx = centerGrid + island.cx;
+        let icy = centerGrid + island.cy;
+        let r = island.radius;
+        let scanR = r + 10; // extra margin for noise overflow
+        for (let ty = Math.max(0, Math.floor(icy - scanR)); ty <= Math.min(gridSize-1, Math.ceil(icy + scanR)); ty++) {
+            for (let tx = Math.max(0, Math.floor(icx - scanR)); tx <= Math.min(gridSize-1, Math.ceil(icx + scanR)); tx++) {
+                let dist = Math.sqrt(Math.pow(tx - icx, 2) + Math.pow(ty - icy, 2));
+                // Organic edge: deterministic noise ±7 tiles using two-frequency sin/cos
+                let n1 = Math.sin(tx * 0.35 + ty * 0.15) * 4;
+                let noise = n1 + Math.sin(tx * 0.85 - ty * 0.6) * 3;
+                let effectiveR = r + noise;
+                if (dist > effectiveR) continue;
+                let tileStatus = 0;
+                // 沙灘：內緣只取低頻項（平滑），至少 2 格沙
+                let inner = Math.min(r + n1 - 7, effectiveR - 2);
+                if (dist > inner) tileStatus = -6;
+                else if (dist < effectiveR - MT_COAST && !inIslandStart(tx, ty, START_MARGIN) && !(island.id === 0 && inStart(tx, ty, MAIN_CLEAR))) {
+                    // 山脊雜訊 × 大尺度區域遮罩 → 連綿山脈
+                    let n = fbm(tx / MT_SCALE, ty / MT_SCALE, sN + 101);
+                    let ridge = 1 - Math.abs(2 * n - 1);
+                    if (ridge > MT_RIDGE && fbm(tx / 70.0, ty / 70.0, sN + 202) > MT_REGION) tileStatus = -2;
+                }
+                let isStartCenter = island.id === 0 && inStart(tx, ty);
+                if (isStartCenter) tileStatus = 0;
+                mapData[ty][tx] = { status: tileStatus, unlocked: isStartCenter, isAdj: false };
+            }
+        }
+    });
+
+    stampStartRidge(sN); // v1.0.73：起始區北側（螢幕上方）強制山脊
+    // 移除孤立山（四鄰無山）
+    let lone = [];
+    islandDatabase.forEach(island => {
+        let icx = centerGrid + island.cx, icy = centerGrid + island.cy, r = island.radius;
+        for (let ty = Math.max(1, icy - r - 10); ty < Math.min(gridSize-1, icy + r + 10); ty++) {
+            for (let tx = Math.max(1, icx - r - 10); tx < Math.min(gridSize-1, icx + r + 10); tx++) {
+                if (mapData[ty][tx].status === -2 && mapData[ty+1][tx].status !== -2 && mapData[ty-1][tx].status !== -2 && mapData[ty][tx+1].status !== -2 && mapData[ty][tx-1].status !== -2) lone.push(ty * gridSize + tx);
+            }
+        }
+    });
+    lone.forEach(k => { mapData[(k / gridSize) | 0][k % gridSize].status = 0; });
+
+    carveRivers(sN, mapSeed);
+    markOceanBorders();
+    fixOrphanWaterfalls();
+    assignMountainSprites();
+
+    // Place expedition village tiles in open ocean at various distances/directions
+    function placeVillage(targetX, targetY) {
+        for (let r = 0; r <= 12; r++) {
+            for (let dy = -r; dy <= r; dy++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    let nx = targetX + dx, ny = targetY + dy;
+                    if (nx >= 0 && nx < gridSize && ny >= 0 && ny < gridSize && mapData[ny][nx].status === -7) {
+                        mapData[ny][nx].status = -5;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    // 8 compass directions at ~310 tiles, plus 4 far villages at ~370 tiles (clear of all islands r=200)
+    [
+        [0, -310], [310, 0], [0, 310], [-310, 0],
+        [220, -220], [220, 220], [-220, 220], [-220, -220],
+        [370, -50], [-360, 60], [50, 370], [-60, -360],
+    ].forEach(([dx, dy]) => placeVillage(centerGrid + dx, centerGrid + dy));
+
+    updateAdjacency();
+}
+
+// Mark ocean tiles within 2 tiles of any island edge as -8 (rendered ocean border)
+// These cover the isometric staircase effect at island edges
+function markOceanBorders() {
+    islandDatabase.forEach(island => {
+        let icx = centerGrid + island.cx;
+        let icy = centerGrid + island.cy;
+        let r = island.radius;
+        let outerR = r + 10; // cover noisy edge (noise ±7) + 2-tile shallow border
+        for (let ty = Math.max(0, Math.floor(icy - outerR - 1)); ty <= Math.min(gridSize-1, Math.ceil(icy + outerR + 1)); ty++) {
+            for (let tx = Math.max(0, Math.floor(icx - outerR - 1)); tx <= Math.min(gridSize-1, Math.ceil(icx + outerR + 1)); tx++) {
+                if (mapData[ty][tx].status !== -7) continue;
+                let dist = Math.sqrt(Math.pow(tx - icx, 2) + Math.pow(ty - icy, 2));
+                if (dist <= outerR) mapData[ty][tx].status = -8;
+            }
+        }
+    });
+}
+
+function updateAdjacency() {
+    tileViewDirty = true;
+    for (let y = 0; y < gridSize; y++) {
+        for (let x = 0; x < gridSize; x++) {
+            mapData[y][x].isAdj = false;
+            if (!mapData[y][x].unlocked && mapData[y][x].status !== -7 && mapData[y][x].status !== -8 && mapData[y][x].status !== -5) {
+                let n = [{x:x,y:y-1},{x:x,y:y+1},{x:x-1,y:y},{x:x+1,y:y}];
+                for (let i of n) { if(i.x>=0 && i.x<gridSize && i.y>=0 && i.y<gridSize && mapData[i.y][i.x].unlocked) { mapData[y][x].isAdj = true; break; } }
+            }
+        }
+    }
+}
+
 function mountainJitterX(x, y) { return Math.round((hash2(x, y, terrainSN + 808) - 0.5) * 10); }
 function mountainJitterY(x, y) { return Math.round((hash2(x, y, terrainSN + 809) - 0.5) * 4); }
 
@@ -885,7 +1048,7 @@ function placeFixed(obj, sx, sy) {
 
 // [共用模組] 提升為全域函式，方便所有新模組呼叫
 // isFixed=true 時 x,y 是「螢幕像素座標」（不是世界座標），會自動補償鏡頭縮放
-function showFloatingText(x, y, text, color, fontSize = '18px', isFixed = false) {
+function showFloatingText(x, y, text, color, fontSize = '18px', isFixed = false, duration = 2000) {
     if (!userSettings.vfx && !isFixed) return;
     if (!selfRef) return;
     let style = { fontFamily: UI_FONT, fontSize: fontSize, fill: color, fontStyle: 'bold', stroke: '#1a0f08', strokeThickness: isFixed ? 4 : 3, align: 'center' };
@@ -893,7 +1056,7 @@ function showFloatingText(x, y, text, color, fontSize = '18px', isFixed = false)
     let tx = selfRef.add.text(x, y, text, style).setDepth(2500).setOrigin(0.5);
     let rise = 50;
     if (isFixed) { placeFixed(tx, x, y); rise = 50 / selfRef.cameras.main.zoom; }
-    selfRef.tweens.add({ targets: tx, y: tx.y - rise, alpha: 0, duration: 2000, onComplete: () => tx.destroy() });
+    selfRef.tweens.add({ targets: tx, y: tx.y - rise, alpha: 0, duration: duration, onComplete: () => tx.destroy() });
 }
 
 // --- [Phaser 面板共用元件] ---
@@ -971,8 +1134,16 @@ function guideWorldToScreen(wx, wy) {
 function tileCenterScreen(gx, gy) {
     return guideWorldToScreen(offsetX + (gx - gy) * halfWidth, offsetY + (gx + gy) * halfHeight + halfHeight);
 }
+// v1.0.73：教學「擴地」指向緊鄰起始區的可買草地格，優先朝山的那側（螢幕上方 = gx+gy 最小），同高度取最靠中軸（|gx-gy| 小）者
 function tutorialExpandTile() {
-    let best = null, bd = Infinity;
+    let best = null, bk = null, c = centerGrid, R = START_HALF + 3;
+    for (let y = c - R; y <= c + R; y++) for (let x = c - R; x <= c + R; x++) {
+        let tl = mapData[y] && mapData[y][x]; if (!tl || tl.unlocked || !tl.isAdj || tl.status !== 0) continue;
+        let k = [x + y, Math.abs(x - y)];
+        if (!bk || k[0] < bk[0] || (k[0] === bk[0] && k[1] < bk[1])) { bk = k; best = [x, y]; }
+    }
+    if (best) return best;
+    let bd = Infinity; // 後備：任何相鄰的可買格
     for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) {
         let tl = mapData[y][x]; if (tl.unlocked || !tl.isAdj) continue;
         let d = Math.hypot(x - centerGrid, y - centerGrid); if (d < bd) { bd = d; best = [x, y]; }
@@ -1031,23 +1202,26 @@ function updateGuide() {
     else { by = hy - 38; bx = Math.max(bw / 2 + 4, Math.min(vw - bw / 2 - 4, hx)); tf = 'translate(-50%,-100%)'; if (by - bh < 4) { by = hy + 38 + bh; } }
     e.bub.style.left = bx + 'px'; e.bub.style.top = by + 'px'; e.bub.style.transform = tf;
 }
-// 教學手指目標：起始島中心附近最近的可建造草地格（已解鎖、status 0、無水池/裝飾/圍牆；與點擊建造的判定一致）
-let tutTile = null;
+// 教學手指目標：起始區中心附近最近的「真的放得下」的格（v1.0.73：直接用 placementValid——溫泉要保留區/入口格合法，第二座不會指到第一座隔壁；
+// 步驟 1 鋪路則用路的規則）。快取到目前格不再合法為止。
+let tutTile = null, tutTileKind = '';
 function tutorialTargetTile() {
-    if (tutTile) {
-        let [x, y] = tutTile, t0 = mapData[y] && mapData[y][x];
-        if (t0 && t0.unlocked && t0.status === 0 && !pools.some(p => p.gridX === x && p.gridY === y) && !decors.some(d => d.gx === x && d.gy === y)) return tutTile;
-        tutTile = null;
+    let kind = tutorialStep === 1 ? 'decor' : 'pool', item = kind === 'decor' ? { id: 'path' } : null;
+    if (tutTile && tutTileKind === kind) {
+        let [x, y] = tutTile;
+        if (placementValid(x, y, kind, null, item)) return tutTile;
     }
-    let best = null, bd = Infinity;
-    for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) {
-        let tl = mapData[y][x];
-        if (!tl.unlocked || tl.status !== 0) continue;
-        let d = Math.hypot(x - centerGrid, y - centerGrid);
+    tutTile = null;
+    let best = null, bd = Infinity, c = centerGrid, R = START_HALF + 6;
+    for (let y = c - R; y <= c + R; y++) for (let x = c - R; x <= c + R; x++) {
+        let tl = mapData[y] && mapData[y][x];
+        if (!tl || !tl.unlocked || tl.status !== 0) continue;
+        let d = Math.hypot(x - c, y - c);
         if (d >= bd) continue;
-        if (pools.some(p => p.gridX === x && p.gridY === y) || decors.some(dd => dd.gx === x && dd.gy === y)) continue;
+        if (!placementValid(x, y, kind, null, item)) continue;
         bd = d; best = [x, y];
     }
+    tutTileKind = kind;
     return (tutTile = best);
 }
 
@@ -1540,6 +1714,139 @@ function undoSpacingMigration(res) {
     invalidatePoolEntries();
 }
 // MIGRATE_END
+// TERRAINMIG_START
+// v1.0.73：舊存檔（terrainVersion < 3）一次性地形遷移。呼叫時 mapData 已是「新地形 + 新小起始區」（generateNewMap 剛跑完），本函式就地改：
+//  · mapData：被保留的格 unlocked = true；其下若是山/河/瀑布一律改草地（status 0）並記入 data.terrainOverrides。
+//  · data：unlockedTiles（主島只剩 新起始區 ∪ 每座池/裝飾所在格及其 3x3 保留區 ∪ 各池通往起始區的步道；衛星島的格原封不動）、
+//          terrainOverrides、score（+退款）、landBought（價格曲線用的「買來的格數」）、terrainVersion = 3。
+//  · 池、裝飾、妖怪、寶石、等級、任務、questStats 一概不碰（建物位置不變，所以不會刪也不會搬）。
+// 退款規則：主島上「舊存檔買下、且不在舊免費起始區(±30)、遷移後又被重新上鎖」的格 = lost；
+//   refund = Σ_{i=0..lost-1} getTileExpandCost(landBought + i)，即「照新價格把這些地一格一格買回來要花多少」——買回來剛好不虧。
+// 已是 v3 → 直接回傳 null（冪等；呼叫端不會重跑）。回傳 { refund, lost, landBought, unreachable }。
+const OLD_START_HALF = 30;
+function islandIndexOfTile(x, y) { // 該格屬於哪座島（以島心距離 <= 半徑+12 判斷；各島互不重疊）
+    for (let i = 0; i < islandDatabase.length; i++) {
+        let isl = islandDatabase[i];
+        if (Math.hypot(x - centerGrid - isl.cx, y - centerGrid - isl.cy) <= isl.radius + 12) return i;
+    }
+    return -1;
+}
+function migrateTerrainV3(data) {
+    if (!data || data.terrainVersion >= 3) return null;
+    const n = gridSize, K = (x, y) => y * n + x, inMap = (x, y) => x >= 0 && y >= 0 && x < n && y < n;
+    const isLand = st => st !== -5 && st !== -6 && st !== -7 && st !== -8;
+    const isTerr = st => st === -2 || st === -3 || st === -4;
+    const oldTiles = Array.isArray(data.unlockedTiles) ? data.unlockedTiles.filter(t => inMap(t[0], t[1])) : [];
+    const pls = (data.pools || []).filter(p => inMap(p.x, p.y)), dcs = (data.decors || []).filter(d => inMap(d.x, d.y));
+    const ovMain = [];
+    const clearTerrain = (x, y, clear6) => { let t = mapData[y][x]; if (isTerr(t.status) || (clear6 && t.status === -6)) { t.status = 0; ovMain.push([x, y]); } };
+    // 1) 要保留的主島格：池/裝飾所在格（任何地形都改成草地）+ 池的 3x3 保留區（只收陸地，山/河改草地）
+    const keep = new Set();
+    const keepTile = (x, y, force) => {
+        if (!inMap(x, y) || islandIndexOfTile(x, y) !== 0) return;
+        let st = mapData[y][x].status;
+        if (!force && (!isLand(st) || st === -6)) return;
+        if (force || isTerr(st)) clearTerrain(x, y, force);
+        keep.add(K(x, y)); mapData[y][x].unlocked = true;
+    };
+    pls.forEach(p => { keepTile(p.x, p.y, true); for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (dx || dy) keepTile(p.x + dx, p.y + dy, false); });
+    dcs.forEach(d => keepTile(d.x, d.y, true));
+    // 池格的 status = 等級（與載入流程一致），入口格/封鎖集合才算得對
+    pls.forEach(p => { if (islandIndexOfTile(p.x, p.y) === 0) mapData[p.y][p.x].status = p.lvl; });
+    // 2) 每座池必須走得到起始區：以載入後的真實規則（poolEntries/poolAccessTile + 與 guestBlockSet 同樣的封鎖）求最短步道，缺的格解鎖（山/河改草地）
+    const P = pls.map(p => ({ gridX: p.x, gridY: p.y, level: p.lvl })), D = dcs.map(d => ({ gx: d.x, gy: d.y, itemId: d.id, isWall: !!d.isWall }));
+    const unreachable = [];
+    const blockSet = () => {
+        let s = new Set(), ent = poolEntries(P, D);
+        D.forEach(d => { if (d.isWall || d.itemId !== 'path') s.add(K(d.gx, d.gy)); });
+        P.forEach(p => { s.add(K(p.gridX, p.gridY)); let e = ent.get(K(p.gridX, p.gridY)); poolCoverTiles(p).forEach(c => { if (!e || e.x !== c.x || e.y !== c.y) s.add(K(c.x, c.y)); }); });
+        return s;
+    };
+    const walkable = (x, y, walls) => inMap(x, y) && mapData[y][x].unlocked && (mapData[y][x].status === 0 || mapData[y][x].status === -1) && !walls.has(K(x, y));
+    const startComp = walls => { // 起始區內可走格出發的連通集合（8 向、斜走需兩側正交格可走，同 findGuestPath）
+        let seen = new Set(), q = [];
+        for (let y = centerGrid - START_HALF; y <= centerGrid + START_HALF; y++) for (let x = centerGrid - START_HALF; x <= centerGrid + START_HALF; x++) if (walkable(x, y, walls)) { seen.add(K(x, y)); q.push([x, y]); }
+        for (let h = 0; h < q.length; h++) {
+            let [cx, cy] = q[h];
+            for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                let nx = cx + dx, ny = cy + dy;
+                if (seen.has(K(nx, ny)) || !walkable(nx, ny, walls)) continue;
+                if (dx && dy && (!walkable(cx, ny, walls) || !walkable(nx, cy, walls))) continue;
+                seen.add(K(nx, ny)); q.push([nx, ny]);
+            }
+        }
+        return seen;
+    };
+    const order = P.map((p, i) => i).sort((a, b) => (Math.hypot(P[a].gridX - centerGrid, P[a].gridY - centerGrid) - Math.hypot(P[b].gridX - centerGrid, P[b].gridY - centerGrid)) || (a - b));
+    for (let oi = 0; oi < order.length; oi++) {
+        let pool = P[order[oi]];
+        if (islandIndexOfTile(pool.gridX, pool.gridY) !== 0) continue;
+        invalidatePoolEntries();
+        let acc = poolAccessTile(pool, { pools: P, decors: D });
+        if (!acc) { unreachable.push(order[oi]); continue; } // 本來就沒有任何入口（舊規則下的過擠池）：維持原狀
+        let walls = blockSet(), comp = startComp(walls);
+        if (comp.has(K(acc.x, acc.y))) continue;
+        // Dijkstra（4 向）：已可走 1、未解鎖草地 2、山/河 5；封鎖集合、海/沙/村莊不可通過。終點 = 任一已連到起始區的可走格
+        const x0 = Math.min(acc.x, centerGrid - START_HALF) - 10, x1 = Math.max(acc.x, centerGrid + START_HALF) + 10, y0 = Math.min(acc.y, centerGrid - START_HALF) - 10, y1 = Math.max(acc.y, centerGrid + START_HALF) + 10;
+        const dist = new Map([[K(acc.x, acc.y), 0]]), prev = new Map(), done = new Set(), heap = [[0, acc.x, acc.y]];
+        const hpush = it => { heap.push(it); let i = heap.length - 1; while (i > 0) { let p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+        const hpop = () => { let top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { let l = 2 * i + 1, r = l + 1, m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+        let goal = -1;
+        while (heap.length) {
+            let [d, x, y] = hpop(), k = K(x, y);
+            if (done.has(k)) continue; done.add(k);
+            if (comp.has(k)) { goal = k; break; }
+            [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([dx, dy]) => {
+                let nx = x + dx, ny = y + dy, nk = K(nx, ny);
+                if (nx < x0 || ny < y0 || nx > x1 || ny > y1 || !inMap(nx, ny) || done.has(nk) || walls.has(nk)) return;
+                let st = mapData[ny][nx].status, w;
+                if (!isLand(st) || st === -6) return;
+                if (mapData[ny][nx].unlocked && (st === 0 || st === -1)) w = 1; else if (isTerr(st)) w = 5; else w = 2;
+                if (islandIndexOfTile(nx, ny) !== 0) return;
+                let nd = d + w;
+                if (!dist.has(nk) || nd < dist.get(nk)) { dist.set(nk, nd); prev.set(nk, k); hpush([nd, nx, ny]); }
+            });
+        }
+        if (goal < 0) { unreachable.push(order[oi]); continue; }
+        for (let k = goal; k !== undefined; k = prev.get(k)) {
+            let x = k % n, y = (k - x) / n;
+            if (!mapData[y][x].unlocked) { clearTerrain(x, y, false); mapData[y][x].unlocked = true; keep.add(k); }
+        }
+    }
+    invalidatePoolEntries();
+    // 3) 回寫 data：主島 = mapData 目前已解鎖者（起始區 ∪ 保留 ∪ 步道）；其他島原封不動
+    oldTiles.forEach(t => { if (islandIndexOfTile(t[0], t[1]) > 0) clearTerrain(t[0], t[1], false); }); // 衛星島已解鎖的格：新地形若有山/河（河網隨主島變動）改成草地
+    const oldSet = new Set(oldTiles.map(t => K(t[0], t[1])));
+    const newTiles = oldTiles.filter(t => islandIndexOfTile(t[0], t[1]) !== 0);
+    let lost = 0, keptBought = 0, satBought = 0, mainKept = 0;
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+        if (!mapData[y][x].unlocked || islandIndexOfTile(x, y) !== 0) continue;
+        newTiles.push([x, y]); mainKept++;
+        if (oldSet.has(K(x, y)) && !(Math.abs(x - centerGrid) <= OLD_START_HALF && Math.abs(y - centerGrid) <= OLD_START_HALF) && !inStart(x, y)) keptBought++;
+    }
+    oldTiles.forEach(t => {
+        let x = t[0], y = t[1], isl = islandIndexOfTile(x, y);
+        if (isl === 0) { if (!mapData[y][x].unlocked && !(Math.abs(x - centerGrid) <= OLD_START_HALF && Math.abs(y - centerGrid) <= OLD_START_HALF)) lost++; }
+        else if (isl > 0 && Math.max(Math.abs(x - centerGrid - islandDatabase[isl].cx), Math.abs(y - centerGrid - islandDatabase[isl].cy)) > ISLAND_START_HALF) satBought++;
+    });
+    const landBought = keptBought + satBought;
+    let refund = 0; for (let i = 0; i < lost; i++) refund += getTileExpandCost(landBought + i);
+    // 舊的地形覆寫：衛星島的保留；主島的重算（新地形下只有真正被改成草地的格）
+    const ov = [], ovSeen = new Set();
+    (Array.isArray(data.terrainOverrides) ? data.terrainOverrides : []).forEach(t => { if (inMap(t[0], t[1]) && islandIndexOfTile(t[0], t[1]) !== 0 && !ovSeen.has(K(t[0], t[1]))) { ovSeen.add(K(t[0], t[1])); ov.push([t[0], t[1]]); } });
+    ovMain.forEach(t => { if (!ovSeen.has(K(t[0], t[1]))) { ovSeen.add(K(t[0], t[1])); ov.push([t[0], t[1]]); } });
+    data.unlockedTiles = newTiles; data.terrainOverrides = ov;
+    data.score = (data.score || 0) + refund; data.landBought = landBought; data.terrainVersion = 3;
+    return { refund: refund, lost: lost, landBought: landBought, kept: mainKept, unreachable: unreachable.length };
+}
+// 價格曲線用：目前地圖上「買來的」格 = 已解鎖且不在任何島的免費起始區內（v3 存檔缺 landBought 欄位時的後備）
+function countBoughtLand() {
+    let c = 0;
+    for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) if (mapData[y][x].unlocked && !inIslandStart(x, y)) c++;
+    return c;
+}
+// TERRAINMIG_END
 // v1.0.65：客人腳底落在「格中心」(sy+16)，與溫泉池/NPC 的錨點一致（舊版 sy-5 讓客人畫在格子上方約 21px，南側鄰格的客人看起來踩在池上）。
 const GUEST_FOOT_Y = 16;
 // 行走深度：高於路(+0.05)、低於溫泉池/裝飾(+0.1)。位於較小 gx+gy 的客人必在池後；較大者必在池前；同列(同和)旁邊則在池後（池圖在格內，不會互蓋）
@@ -1913,110 +2220,6 @@ function create() {
 
     // ------------------------------------
 
-    function generateNewMap() {
-        if (mapSeed === null) mapSeed = (Math.random() * 4294967296) >>> 0;
-        riverNet = null; // 河流網絡髒標記（地形重新生成）
-        let sN = mapSeed | 0;
-        // Fill everything with ocean
-        for (let y = 0; y < gridSize; y++) {
-            let row = [];
-            for (let x = 0; x < gridSize; x++) {
-                row.push({ status: -7, unlocked: false, isAdj: false });
-            }
-            mapData.push(row);
-        }
-
-        // Carve out each island with organic coastline noise
-        // deterministic sin/cos noise breaks up the diagonal straight edge
-        islandDatabase.forEach(island => {
-            let icx = centerGrid + island.cx;
-            let icy = centerGrid + island.cy;
-            let r = island.radius;
-            let scanR = r + 10; // extra margin for noise overflow
-            for (let ty = Math.max(0, Math.floor(icy - scanR)); ty <= Math.min(gridSize-1, Math.ceil(icy + scanR)); ty++) {
-                for (let tx = Math.max(0, Math.floor(icx - scanR)); tx <= Math.min(gridSize-1, Math.ceil(icx + scanR)); tx++) {
-                    let dist = Math.sqrt(Math.pow(tx - icx, 2) + Math.pow(ty - icy, 2));
-                    // Organic edge: deterministic noise ±7 tiles using two-frequency sin/cos
-                    let n1 = Math.sin(tx * 0.35 + ty * 0.15) * 4;
-                    let noise = n1 + Math.sin(tx * 0.85 - ty * 0.6) * 3;
-                    let effectiveR = r + noise;
-                    if (dist > effectiveR) continue;
-                    let tileStatus = 0;
-                    // 沙灘：內緣只取低頻項（平滑），至少 2 格沙
-                    let inner = Math.min(r + n1 - 7, effectiveR - 2);
-                    if (dist > inner) tileStatus = -6;
-                    else if (dist < effectiveR - MT_COAST && !inIslandStart(tx, ty, START_MARGIN)) {
-                        // 山脊雜訊 × 大尺度區域遮罩 → 連綿山脈
-                        let n = fbm(tx / MT_SCALE, ty / MT_SCALE, sN + 101);
-                        let ridge = 1 - Math.abs(2 * n - 1);
-                        if (ridge > MT_RIDGE && fbm(tx / 70.0, ty / 70.0, sN + 202) > MT_REGION) tileStatus = -2;
-                    }
-                    let isStartCenter = island.id === 0 && inStart(tx, ty);
-                    if (isStartCenter) tileStatus = 0;
-                    mapData[ty][tx] = { status: tileStatus, unlocked: isStartCenter, isAdj: false };
-                }
-            }
-        });
-
-        // 移除孤立山（四鄰無山）
-        let lone = [];
-        islandDatabase.forEach(island => {
-            let icx = centerGrid + island.cx, icy = centerGrid + island.cy, r = island.radius;
-            for (let ty = Math.max(1, icy - r - 10); ty < Math.min(gridSize-1, icy + r + 10); ty++) {
-                for (let tx = Math.max(1, icx - r - 10); tx < Math.min(gridSize-1, icx + r + 10); tx++) {
-                    if (mapData[ty][tx].status === -2 && mapData[ty+1][tx].status !== -2 && mapData[ty-1][tx].status !== -2 && mapData[ty][tx+1].status !== -2 && mapData[ty][tx-1].status !== -2) lone.push(ty * gridSize + tx);
-                }
-            }
-        });
-        lone.forEach(k => { mapData[(k / gridSize) | 0][k % gridSize].status = 0; });
-
-        carveRivers(sN, mapSeed);
-        markOceanBorders();
-        fixOrphanWaterfalls();
-        assignMountainSprites();
-
-        // Place expedition village tiles in open ocean at various distances/directions
-        function placeVillage(targetX, targetY) {
-            for (let r = 0; r <= 12; r++) {
-                for (let dy = -r; dy <= r; dy++) {
-                    for (let dx = -r; dx <= r; dx++) {
-                        if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
-                        let nx = targetX + dx, ny = targetY + dy;
-                        if (nx >= 0 && nx < gridSize && ny >= 0 && ny < gridSize && mapData[ny][nx].status === -7) {
-                            mapData[ny][nx].status = -5;
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-        // 8 compass directions at ~310 tiles, plus 4 far villages at ~370 tiles (clear of all islands r=200)
-        [
-            [0, -310], [310, 0], [0, 310], [-310, 0],
-            [220, -220], [220, 220], [-220, 220], [-220, -220],
-            [370, -50], [-360, 60], [50, 370], [-60, -360],
-        ].forEach(([dx, dy]) => placeVillage(centerGrid + dx, centerGrid + dy));
-
-        updateAdjacency();
-    }
-
-    // Mark ocean tiles within 2 tiles of any island edge as -8 (rendered ocean border)
-    // These cover the isometric staircase effect at island edges
-    function markOceanBorders() {
-        islandDatabase.forEach(island => {
-            let icx = centerGrid + island.cx;
-            let icy = centerGrid + island.cy;
-            let r = island.radius;
-            let outerR = r + 10; // cover noisy edge (noise ±7) + 2-tile shallow border
-            for (let ty = Math.max(0, Math.floor(icy - outerR - 1)); ty <= Math.min(gridSize-1, Math.ceil(icy + outerR + 1)); ty++) {
-                for (let tx = Math.max(0, Math.floor(icx - outerR - 1)); tx <= Math.min(gridSize-1, Math.ceil(icx + outerR + 1)); tx++) {
-                    if (mapData[ty][tx].status !== -7) continue;
-                    let dist = Math.sqrt(Math.pow(tx - icx, 2) + Math.pow(ty - icy, 2));
-                    if (dist <= outerR) mapData[ty][tx].status = -8;
-                }
-            }
-        });
-    }
 
 
     // --- [v1.0.64 自然行走] 可走規則與 findPath/BFS 相同：unlocked、status 0/-1、無牆 ---
@@ -2309,7 +2512,7 @@ function create() {
 
     // v1.0.68：版面版本（< LAYOUT_VER 的舊存檔載入時做一次溫泉間距/覆蓋格整理；v1.0.69 起 LAYOUT_VER = 3）；spacingPending = 尚待存檔確認的整理結果
     const LAYOUT_VER = 3;
-    let layoutVer = 0, spacingPending = null, spacingFailed = false;
+    let layoutVer = 0, spacingPending = null, spacingFailed = false, terrainMigNotice = null, frameIntro = false; // terrainMigNotice：本次載入剛做完地形遷移（待存檔確認 + 提示）；frameIntro：開場鏡頭框住起始區+北側山脈
     function loadGameData() {
         let savedDataStr = localStorage.getItem(SAVE_KEY);
         if (savedDataStr) {
@@ -2332,6 +2535,9 @@ function create() {
                 yokaiDatabase.forEach((y, i) => { if (data.dex[i]) { y.unlocked = data.dex[i].unlocked; y.affection = data.dex[i].affection; } });
                 mapSeed = (typeof data.mapSeed === 'number') ? data.mapSeed : null; // old saves: new seed picked in generateNewMap, saved from now on
                 generateNewMap();
+                // v1.0.73：舊存檔（terrainVersion < 3）一次性遷移到「小起始區 + 北側山脈」；失敗（例外）就整個載入失敗 → 不動舊存檔
+                terrainMigNotice = null;
+                if (!(data.terrainVersion >= 3)) { try { let mig = migrateTerrainV3(data); if (mig) { score = data.score; terrainMigNotice = mig; } } catch (e) { console.error('地形遷移失敗，保留舊領地繼續載入', e); } } // 例外時 data 尚未被改（回寫在最後一步），照舊載入
                 (data.unlockedTiles || []).forEach(([x, y]) => { if (y >= 0 && y < gridSize && x >= 0 && x < gridSize) mapData[y][x].unlocked = true; });
                 // 地形覆寫：保留舊存檔已購買/已建造的土地可建造（無種子或舊版地形的存檔，新地形可能蓋到山/河）
                 terrainOverrides = Array.isArray(data.terrainOverrides) ? data.terrainOverrides : [];
@@ -2345,7 +2551,7 @@ function create() {
                     if (!ovSeen.has(y * gridSize + x)) { ovSeen.add(y * gridSize + x); terrainOverrides.push([x, y]); }
                 };
                 terrainOverrides.forEach(([x, y]) => overrideTile(x, y, true));
-                if (data.terrainVersion !== 2) {
+                if (!(data.terrainVersion >= 2)) {
                     (data.unlockedTiles || []).forEach(([x, y]) => overrideTile(x, y, y >= 0 && y < gridSize && x >= 0 && x < gridSize && !legacyIsBeach(x, y)));
                     (data.pools || []).forEach(p => overrideTile(p.x, p.y, true));
                     (data.decors || []).forEach(d => overrideTile(d.x, d.y, true));
@@ -2357,6 +2563,7 @@ function create() {
                     mapData[p.y][p.x].status = p.lvl; mapData[p.y][p.x].unlocked = true;
                 });
                 (data.decors || []).forEach(d => overrideTile(d.x, d.y, true));
+                landBought = typeof data.landBought === 'number' ? data.landBought : countBoughtLand();
                 fixOrphanWaterfalls();
                 if (terrainSeamless) invalidateAllTerrain();
                 assignMountainSprites(); // 覆寫後重新分配山圖樣，避免山圖畫在被覆寫的格子上
@@ -2466,6 +2673,24 @@ function create() {
         if (res && res.moves.length) selfRef.time.delayedCall(1200, () => showFloatingText(selfRef.scale.width / 2, 120, t('toastSpacingFixed'), '#55efc4', '20px', true));
     }
 
+    // v1.0.73：開場鏡頭——一次框住「起始菱形（±2*START_HALF 格寬）+ 周圍一圈可買地 + 北側山脊」，手機直式與桌機都適用。
+    // 框 = 寬 FRAME_W、高 FRAME_H（世界像素，相對中心格頂點：上到山脊頂 -440、下到起始區南尖端外 +250）；HUD 約佔上下各 90px，所以高度扣 180。
+    // 結果：390x844 手機 zoom ≈ 0.62（受寬度限制）、1280x720 桌機 zoom ≈ 0.78（受高度限制）；下限 0.5。
+    function frameStartView() {
+        const FRAME_W = 2 * (2 * START_HALF * halfWidth + halfWidth + 28), FRAME_TOP = -440, FRAME_BOT = 250;
+        let cam = selfRef.cameras.main, W = cam.width, H = cam.height;
+        let z = Math.max(0.5, Math.min(1.5, W / FRAME_W, Math.max(200, H - 180) / (FRAME_BOT - FRAME_TOP)));
+        cam.setZoom(z);
+        cam.centerOn(offsetX, offsetY + 2 * centerGrid * halfHeight + (FRAME_TOP + FRAME_BOT) / 2);
+    }
+    // v1.0.73：地形遷移確認——進場後（isGameLoaded 為真）立刻存檔（terrainVersion 3 + 新領地 + 退款後的 score 一起落盤），再提示玩家一次。
+    // 存檔失敗不回滾（記憶體狀態與舊存檔差異只是退款/領地；下次自動存檔會補寫，萬一關掉重開則由同一份舊存檔確定性重做同一遷移，不會重複退款）。
+    function finalizeTerrainMigration() {
+        let m = terrainMigNotice; terrainMigNotice = null;
+        if (!m) return;
+        try { saveGameData(true); } catch (e) { console.error(e); }
+        selfRef.time.delayedCall(2200, () => showFloatingText(selfRef.scale.width / 2, selfRef.scale.height * 0.3, t('toastTerrainV3', m.refund), '#ffeaa7', '20px', true, 7000));
+    }
     // 幕後生成地圖與讀檔，帶進度條
     this.time.delayedCall(100, () => {
         setLoadProgress(30, t('loadMap'));
@@ -2474,7 +2699,9 @@ function create() {
             generateNewMap();
             generateQuest();
             layoutVer = LAYOUT_VER; // 新遊戲：版面規則本來就是新的，不需整理、不提示
+            frameIntro = true;
         } else {
+            if (terrainMigNotice) frameIntro = true; // 剛遷移的舊存檔：也用開場鏡頭讓玩家看到新的小領地與北邊的山
             // Apply ocean border fix to loaded saves (idempotent — safe to re-run)
             markOceanBorders();
         }
@@ -2483,7 +2710,7 @@ function create() {
         // can explore the main island without accidentally revealing far-off islands
         let cx = offsetX + (centerGrid - centerGrid) * halfWidth;
         let cy = offsetY + (centerGrid + centerGrid) * halfHeight;
-        selfRef.cameras.main.centerOn(cx, cy);
+        if (frameIntro) frameStartView(); else selfRef.cameras.main.centerOn(cx, cy);
         // Bounds large enough to encompass all 5 islands and village tiles
         selfRef.cameras.main.setBounds(cx - 18000, cy - 14000, 38000, 30000);
     });
@@ -2494,6 +2721,7 @@ function create() {
         AdStats.bump('open'); // 本機數據：今日開啟次數（僅存本機）
         prepareOffline(); // 先入帳離線收益，再做遷移存檔，餘額與時間戳一起落盤
         finalizeSpacingMigration();
+        finalizeTerrainMigration();
         settleNpcs(); // v1.0.69：載入的存檔若有池/覆蓋格蓋在 NPC 出生格上，立刻挪開
         updateUI();
         updateHTMLLang();
@@ -2525,19 +2753,6 @@ function create() {
         setLoadProgress(100, t('loadWelcome'));
         this.time.delayedCall(500, () => { autoEnter(); });
     });
-
-    function updateAdjacency() {
-        tileViewDirty = true;
-        for (let y = 0; y < gridSize; y++) {
-            for (let x = 0; x < gridSize; x++) {
-                mapData[y][x].isAdj = false;
-                if (!mapData[y][x].unlocked && mapData[y][x].status !== -7 && mapData[y][x].status !== -8 && mapData[y][x].status !== -5) {
-                    let n = [{x:x,y:y-1},{x:x,y:y+1},{x:x-1,y:y},{x:x+1,y:y}];
-                    for (let i of n) { if(i.x>=0 && i.x<gridSize && i.y>=0 && i.y<gridSize && mapData[i.y][i.x].unlocked) { mapData[y][x].isAdj = true; break; } }
-                }
-            }
-        }
-    }
 
     // Ocean background — world-space (scrollFactor=1) so it moves with the camera.
     // 80000×60000 covers the entire map bounds regardless of pan/zoom.
@@ -3038,7 +3253,7 @@ function create() {
         let saveData;
         try { saveData = {
             tutorialStep: tutorialStep, lastSaveTime: (maxSeenTime = Math.max(maxSeenTime, Date.now())), maxSeenTime: maxSeenTime,
-            score: score, premiumCoin: premiumCoin, playerLevel: playerLevel, playerExp: playerExp, questStats: questStats, currentQuest: currentQuest, ownedYokais: ownedYokais, unlockedIslands: unlockedIslands, mapSeed: mapSeed, terrainVersion: 2, terrainOverrides: terrainOverrides, layoutVer: layoutVer,
+            score: score, premiumCoin: premiumCoin, playerLevel: playerLevel, playerExp: playerExp, questStats: questStats, currentQuest: currentQuest, ownedYokais: ownedYokais, unlockedIslands: unlockedIslands, mapSeed: mapSeed, terrainVersion: 3, landBought: landBought, terrainOverrides: terrainOverrides, layoutVer: layoutVer,
             lastLoginDate, loginStreak, lastFreeDrawDate, gachaPity, adState,
             dex: yokaiDatabase.map(y => ({ unlocked: y.unlocked, affection: y.affection })),
             unlockedTiles: (() => { let coords = []; for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) if (mapData[y][x].unlocked) coords.push([x, y]); return coords; })(),
@@ -3498,9 +3713,9 @@ function create() {
 
         if (!tile.unlocked) {
             if (tile.isAdj) {
-                let cost = getTileExpandCost(questStats.expandCount);
+                let cost = getTileExpandCost(landBought);
                 if (score >= cost) {
-                    score -= cost; tile.unlocked = true; invalidateRoutes(); tileViewDirty = true; if (terrainSeamless) invalidateTerrainAt(clickGx, clickGy); questStats.expandCount++; clearSpawnFailCache(); updateAdjacency(); 
+                    score -= cost; tile.unlocked = true; invalidateRoutes(); tileViewDirty = true; if (terrainSeamless) invalidateTerrainAt(clickGx, clickGy); questStats.expandCount++; landBought++; clearSpawnFailCache(); updateAdjacency(); 
                     selfRef.cameras.main.flash(200, 255, 255, 255, 0.2); 
                     showFloatingText(p.worldX, p.worldY, t('toastLandOk'), '#55efc4'); selfRef.addExp(50); selfRef.checkQuests();
                 } else { showFloatingText(p.worldX, p.worldY, t('toastLandCost', cost), '#ff7675'); }
