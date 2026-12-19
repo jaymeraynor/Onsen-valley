@@ -509,9 +509,19 @@ function grassTint(x, y) {
 const RIV_HQ = 1.60, RIV_QW = 0.62, RIV_DS = 1 / 6, RIV_REPEAT = 5.0, RIV_CHAIKIN = 3, STONE_STEP = 0.8, SEA_EXT = 1.5;
 const WF_CLIFF_OY = 203 / 216; // wf_cliff 潭中心（落水點）的垂直錨點
 const FALL_FOOT = 0.34;   // 瀑布落水點 / 泡沫中心：自瀑布格中心朝山的距離（格），在河軸線上（圖集泡沫幀同值）
-const FRONT_S = 0.4, FRONT_FADE = 0.2; // 瀑布端：河帶前 FRONT_S 格（+淡出，共 0.6 格）再畫一份為「物件」，只蓋住來源山精靈（深度見 D_FALL）
+const FRONT_S = 4.0, FRONT_FADE = 1.2, FRONT_IN0 = 0.95, FRONT_IN1 = 1.8, FRONT_GCAP = 2.2; // v1.0.76：5x 崖壁把潭到河之間遮住 → 潭出水口（離河頭 FRONT_IN0..IN1 格淡入）起 FRONT_S 格（+淡出）再畫一份「出水」，深度在崖壁精靈之上；寬度上限 FRONT_GCAP 倍（避免水蓋到鄰近山腳）
 const RIV_VIS = 0.86, RIV_VIS_LIM = 0.6, RIV_WMIN = 0.4; // 河帶貼圖「可見 alpha 包絡」半寬 = RIV_VIS * 四邊形半寬（alpha >= 0.12 的最遠列，量測自圖集河帶）；可見處離開河流格聯集上限（格）；寬度下限倍率
 const RIV_SIGMA = 1.15, RIV_EDGE_LIM = 0.6; // 低通 sigma（弧長，格）；水邊可離開河流格聯集的最大距離（格）
+// ---- v1.0.76：大河（純視覺；格子狀態 / carveRivers / 河流格聯集完全不變）----
+// 河帶「可見寬度」倍率 RIV_BIG = 5（與 5x 山 / 瀑布一致）。瀑布潭口先以 RIV_BIG_SRC（≈ 5x 潭寬）起跳，沿弧長 RIV_RAMP 格漸寬到 RIV_BIG → 潭與河無縫相接，又不會像一條平鋪的大湖。
+// 起始區 / 已解鎖土地保護（取捨）：不用「深度壓過」的辦法（河在地面層，本來就在建築 / 💰 / 妖怪之下，但會蓋掉已解鎖草地的外觀）；改在幾何端限制：
+//   逐點沿兩側法線每 RIV_PROT_STEP 格取樣，遇到「已解鎖的非河非山非海格」（起始區 9x9 必為其一）前 RIV_PROT_MARGIN 格就是該點寬度上限；
+//   另以曲率上限（可見半寬 <= RIV_CURV_K / 曲率，免得內彎折疊）；兩者再做 min 濾波 + 盒狀模糊（半徑 RIV_TAPER_R 點 ≈ 3 格，總收斂距離約 6 格）→ 寬度平順收回原本 1x。
+//   代價：已解鎖土地旁（以及急彎處）的河變回原寬；未解鎖的土地（有霧遮蓋）旁才是全 5x。解鎖格時 invalidateRiverNear() 會重算受影響範圍的河網（只在附近有河時）。
+//   即使保護失效，起始區地面覆蓋層（D_START_GROUND）與所有物件 / 💰 仍在河之上，起始區 9x9 永遠不會被水蓋住。
+const RIV_BIG = 5, RIV_BIG_SRC = 3.0, RIV_RAMP = 7;
+const RIV_PROT_MARGIN = 0.12, RIV_PROT_STEP = 0.3, RIV_PROT_RANGE = 14, RIV_CURV_K = 1.1, RIV_TAPER_R = 18;
+let _riverProt = null; // Uint8Array(gridSize^2)：1 = 受保護（已解鎖且不是山 / 河 / 瀑布 / 海）的格；buildRiverNet 期間有效
 let riverNet = null; // { chains: [rp], byChunk: Map key -> { pieces: [[rp,i0,i1]], decals: [], fronts: [] }, pools: Set }（髒標記 = null，由 invalidateRiverTopology 清掉，下次建分塊時惰性重建）
 function sm01(e0, e1, x) { let t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); }
 function chaikin(pts, it) {
@@ -666,6 +676,51 @@ function clampVisibleWidth(rp, tiles) {
     for (let i = 0; i < m; i++) rp.w[i] *= bt[i];
     if (closed) rp.w[n - 1] = rp.w[0];
 }
+function protHit(px, py) { // 點（地面座標）是否落在「受保護格方塊外擴 RIV_PROT_MARGIN」內
+    let cx = Math.floor(px + 0.5), cy = Math.floor(py + 0.5), fx = px - cx, fy = py - cy, G = gridSize, M = RIV_PROT_MARGIN;
+    let x0 = fx < -0.5 + M ? cx - 1 : cx, x1 = fx > 0.5 - M ? cx + 1 : cx, y0 = fy < -0.5 + M ? cy - 1 : cy, y1 = fy > 0.5 - M ? cy + 1 : cy;
+    for (let ay = y0; ay <= y1; ay++) { if (ay < 0 || ay >= G) continue; for (let ax = x0; ax <= x1; ax++) if (ax >= 0 && ax < G && _riverProt[ay * G + ax]) return true; }
+    return false;
+}
+// 大河寬度倍率 g（>= 1）：期望值（瀑布潭口起漸寬 / 死路收窄）∩ 受保護土地上限 ∩ 曲率上限（後兩者先平滑成漸變）。回傳 Float64Array g；呼叫端把 rp.w *= g
+function riverBigFactor(rp, ch) {
+    let n = rp.x.length, closed = rp.closed, m = closed ? n - 1 : n, L = rp.L, prof = new Float64Array(n), cap = new Float64Array(m);
+    for (let i = 0; i < n; i++) {
+        let g = RIV_BIG;
+        for (let e = 0; e < 2; e++) {
+            let kind = e === 0 ? ch.k0 : ch.k1, d = e === 0 ? rp.ss[i] : L - rp.ss[i];
+            if (kind === 'fall') g = Math.min(g, RIV_BIG_SRC + (RIV_BIG - RIV_BIG_SRC) * sm01(0, RIV_RAMP, d));
+            else if (kind === 'dead') g = Math.min(g, 1 + (RIV_BIG - 1) * sm01(0.4, RIV_RAMP, d));
+        }
+        prof[i] = g;
+    }
+    const at = (j) => closed ? ((j % m) + m) % m : Math.min(n - 1, Math.max(0, j));
+    const KW = 6; // 曲率視窗（點）：兩側各 KW 點 = 1 格
+    for (let i = 0; i < m; i++) {
+        let hb = RIV_VIS * RIV_HQ * rp.w[i], want = hb * prof[i], c = prof[i];
+        if (_riverProt && want > hb) { // 受保護土地：沿兩側法線找第一個命中
+            let lim = want;
+            for (let sg = 1; sg >= -1; sg -= 2) {
+                for (let d = 0; d <= lim; d += RIV_PROT_STEP) if (protHit(rp.x[i] + sg * rp.nx[i] * d, rp.y[i] + sg * rp.ny[i] * d)) { lim = Math.max(0, d - RIV_PROT_STEP); break; }
+            }
+            c = Math.min(c, lim / hb);
+        }
+        { // 曲率：兩側各 KW 點的切線夾角 / 弧長
+            let a2 = at(i - KW + 1), b2 = at(i + KW + 1), a0 = at(i - KW - 1), b0 = at(i + KW - 1);
+            let t1x = rp.x[a2] - rp.x[a0], t1y = rp.y[a2] - rp.y[a0], t2x = rp.x[b2] - rp.x[b0], t2y = rp.y[b2] - rp.y[b0];
+            let ang = Math.abs(Math.atan2(t1x * t2y - t1y * t2x, t1x * t2x + t1y * t2y)), kap = ang / (2 * KW * RIV_DS);
+            if (kap > 1e-3) c = Math.min(c, RIV_CURV_K / kap / hb);
+        }
+        cap[i] = Math.max(1, c);
+    }
+    const R = RIV_TAPER_R, ca = (j) => closed ? cap[((j % m) + m) % m] : cap[Math.min(m - 1, Math.max(0, j))];
+    let mn = new Float64Array(m), g = new Float64Array(n);
+    for (let i = 0; i < m; i++) { let v = 99; for (let k = -R; k <= R; k++) v = Math.min(v, ca(i + k)); mn[i] = v; }
+    const ma = (j) => closed ? mn[((j % m) + m) % m] : mn[Math.min(m - 1, Math.max(0, j))];
+    for (let i = 0; i < m; i++) { let v = 0; for (let k = -R; k <= R; k++) v += ma(i + k); g[i] = Math.max(1, Math.min(prof[i], v / (2 * R + 1))); }
+    if (closed) g[n - 1] = g[0];
+    return g;
+}
 function ropePointData(ch, tiles) { // 每點：位置、法線、寬度倍率、透明度、貼圖 u（鏡像重複 0→1→0）
     let closed = ch.closed, pts = closed ? chaikinClosed(ch.pts, RIV_CHAIKIN) : chaikin(ch.pts, RIV_CHAIKIN), r = resampleChain(pts, RIV_DS);
     if (tiles) {
@@ -689,9 +744,17 @@ function ropePointData(ch, tiles) { // 每點：位置、法線、寬度倍率�
         let c = closed ? (i === n - 1 ? 0 : (s / L) * kper) % 1 : (s / RIV_REPEAT) % 1; uu[i] = c < 0.5 ? 2 * c : 2 - 2 * c;
     }
     if (tiles) clampVisibleWidth({ x: r.xs, y: r.ys, ss: r.ss, L, nx, ny, w: wf, k0: ch.k0, k1: ch.k1, closed }, tiles);
-    return { x: r.xs, y: r.ys, s: r.ss, L, nx, ny, w: wf, a: al, u: uu, id: ch.id, k0: ch.k0, k1: ch.k1, closed };
+    // v1.0.76：大河寬度（g）與湍流量（turb：瀑布下游 + 沿程斷續的急流段；只用於白浪 / 泡沫帶的透明度）
+    let g = riverBigFactor({ x: r.xs, y: r.ys, ss: r.ss, L, nx, ny, w: wf, closed }, ch), tb = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+        wf[i] *= g[i];
+        let s = r.ss[i], t = sm01(0.3, 0.62, vnoise(s / 2.5, ch.id * 0.37, terrainSN + 1301));
+        for (let e = 0; e < 2; e++) { if ((e === 0 ? ch.k0 : ch.k1) === 'fall') t = Math.max(t, 1 - sm01(1, 9, e === 0 ? s : L - s)); } // 瀑布潭下游：整段白浪
+        tb[i] = t;
+    }
+    return { x: r.xs, y: r.ys, s: r.ss, L, nx, ny, w: wf, a: al, u: uu, g, turb: tb, id: ch.id, k0: ch.k0, k1: ch.k1, closed };
 }
-// 瀑布端：河帶前 FRONT_S（+FRONT_FADE = 0.6 格）再畫一份為「物件」，只蓋住來源山精靈；遠端在恰好 FRONT_S+FRONT_FADE 處補一個內插斷面（alpha 0）。回傳 [[瀑布格 x, y, 片段]]
+// 瀑布端「出水」：河帶離河頭 FRONT_S（+FRONT_FADE）格內再畫一份為「物件」（v1.0.76 起深度在崖壁精靈之上，v1.0.75 前只有 0.6 格、只蓋來源山精靈）；遠端在恰好 FRONT_S+FRONT_FADE 處補一個內插斷面（alpha 0）。回傳 [[瀑布格 x, y, 片段]]
 function frontPieces(rp) {
     let out = [], n = rp.x.length, L = rp.L, END = FRONT_S + FRONT_FADE;
     for (let end = 0; end < 2; end++) {
@@ -699,17 +762,19 @@ function frontPieces(rp) {
         let dd = (i) => end === 0 ? rp.s[i] : L - rp.s[i], idx = [];
         for (let q = 0; q < n; q++) { let i = end === 0 ? q : n - 1 - q; if (dd(i) <= END) idx.push(i); else break; } // 依離瀑布端由近到遠
         if (!idx.length) continue;
-        let pc = { x: [], y: [], nx: [], ny: [], w: [], u: [], a: [] };
+        let pc = { x: [], y: [], nx: [], ny: [], w: [], u: [], a: [], g: [], turb: [], s: [], k0: rp.k0, k1: rp.k1 };
         for (let q = 0; q < idx.length; q++) {
-            let i = idx[q]; pc.x.push(rp.x[i]); pc.y.push(rp.y[i]); pc.nx.push(rp.nx[i]); pc.ny.push(rp.ny[i]); pc.w.push(rp.w[i]); pc.u.push(rp.u[i]);
-            pc.a.push(rp.a[i] * (1 - sm01(FRONT_S, END, dd(i))));
+            let i = idx[q]; pc.x.push(rp.x[i]); pc.y.push(rp.y[i]); pc.nx.push(rp.nx[i]); pc.ny.push(rp.ny[i]); pc.u.push(rp.u[i]); pc.s.push(rp.s[i]);
+            let gc = Math.min(1, FRONT_GCAP / rp.g[i]); pc.w.push(rp.w[i] * gc); pc.g.push(rp.g[i] * gc); pc.turb.push(rp.turb[i]);
+            pc.a.push(rp.a[i] * sm01(FRONT_IN0, FRONT_IN1, dd(i)) * (1 - sm01(FRONT_S, END, dd(i))));
         }
         let i0 = idx[idx.length - 1], i1 = end === 0 ? i0 + 1 : i0 - 1, d0 = dd(i0), d1 = i1 >= 0 && i1 < n ? dd(i1) : -1;
         if (d1 > d0 + 1e-9 && d0 < END - 1e-6) {
             let t = (END - d0) / (d1 - d0), lerp = (a, b) => a + (b - a) * t, l = Math.hypot(lerp(rp.nx[i0], rp.nx[i1]), lerp(rp.ny[i0], rp.ny[i1])) || 1;
             pc.x.push(lerp(rp.x[i0], rp.x[i1])); pc.y.push(lerp(rp.y[i0], rp.y[i1]));
             pc.nx.push(lerp(rp.nx[i0], rp.nx[i1]) / l); pc.ny.push(lerp(rp.ny[i0], rp.ny[i1]) / l);
-            pc.w.push(lerp(rp.w[i0], rp.w[i1])); pc.u.push(lerp(rp.u[i0], rp.u[i1])); pc.a.push(0);
+            pc.w.push(lerp(rp.w[i0], rp.w[i1]) * Math.min(1, FRONT_GCAP / lerp(rp.g[i0], rp.g[i1]))); pc.u.push(lerp(rp.u[i0], rp.u[i1])); pc.a.push(0);
+            pc.g.push(Math.min(lerp(rp.g[i0], rp.g[i1]), FRONT_GCAP)); pc.turb.push(lerp(rp.turb[i0], rp.turb[i1])); pc.s.push(lerp(rp.s[i0], rp.s[i1]));
         } else pc.a[pc.a.length - 1] = 0;
         if (pc.x.length < 2) continue;
         let e0 = end === 0 ? 0 : n - 1;
@@ -811,6 +876,12 @@ function buildRiverNet() {
             else chains.push({ pts: [[x, y]].concat(ex[i].p), k0: 'junc', k1: 'sea', id: t + 13, closed: false });
         }
     }
+    _riverProt = new Uint8Array(G * G); // 受保護格（見 RIV_BIG 註解）：已解鎖且非 山 / 河 / 瀑布 / 海；起始區 9x9 一律保護（已解鎖，這裡再保險）
+    for (let y = 0; y < G; y++) {
+        let row = mapData[y];
+        for (let x = 0; x < G; x++) { let t = row[x], st = t.status; if (t.unlocked && st !== -2 && st !== -3 && st !== -4 && st !== -7 && st !== -8) _riverProt[y * G + x] = 1; }
+    }
+    for (let y = centerGrid - START_HALF + 1; y <= centerGrid + START_HALF; y++) for (let x = centerGrid - START_HALF + 1; x <= centerGrid + START_HALF; x++) _riverProt[y * G + x] = 1;
     let byChunk = new Map();
     const bucket = (key) => { let b = byChunk.get(key); if (!b) { b = { pieces: [], decals: [], fronts: [] }; byChunk.set(key, b); } return b; };
     let rps = [];
@@ -829,6 +900,7 @@ function buildRiverNet() {
         let fp = frontPieces(rp);
         for (let i = 0; i < fp.length; i++) bucket(((fp[i][1] / TCHUNK) | 0) * 1000 + ((fp[i][0] / TCHUNK) | 0)).fronts.push(fp[i]);
     }
+    _riverProt = null;
     poolList.sort((p, q) => p - q);
     riverNet = { chains: rps, byChunk, pools: new Set(poolList) };
 }
@@ -863,6 +935,92 @@ function makeRopePiece(pc, i0, i1, depth, tint) { // tint：頂點色（Rope 沒
     return rope;
 }
 
+// ---- v1.0.76：河面動態層（白浪 / 岸邊泡沫 / 瀑布上游河道）。都是「Rope + 貼圖 u 捲動」：建一次幾何，之後每幀只改 uv 的 u（無新配置）----
+function makeStripRope(texKey, frameName, wv, n, al, depth, tint) { // wv：n*4（頂 x,y、底 x,y；世界像素）；al：n 個頂點透明度。uv 的 u 由 setStripU 填
+    let mnx = 1e18, mny = 1e18, mxx = -1e18, mxy = -1e18;
+    for (let j = 0; j < n; j++) for (let q = 0; q < 4; q += 2) { let X = wv[j * 4 + q], Y = wv[j * 4 + q + 1]; if (X < mnx) mnx = X; if (X > mxx) mxx = X; if (Y < mny) mny = Y; if (Y > mxy) mxy = Y; }
+    let pts = []; for (let j = 0; j < n; j++) pts.push({ x: 0, y: 0 });
+    let rope = selfRef.add.rope(mnx, mny, texKey, frameName, pts, true);
+    try {
+        rope.setDepth(depth);
+        let fr = rope.frame;
+        for (let j = 0; j < n; j++) {
+            for (let q = 0; q < 4; q++) rope.vertices[j * 4 + q] = wv[j * 4 + q] - (q & 1 ? mny : mnx);
+            rope.uv[j * 4 + 1] = fr.v0; rope.uv[j * 4 + 3] = fr.v1;
+            rope.alphas[j * 2] = rope.alphas[j * 2 + 1] = al[j];
+            if (tint !== undefined && rope.colors) rope.colors[j * 2] = rope.colors[j * 2 + 1] = tint;
+        }
+        rope.dirty = false;
+        rope.setSize(Math.max(1, mxx - mnx), Math.max(1, mxy - mny)); rope.originX = 0; rope.originY = 0;
+    } catch (e) { rope.destroy(); throw e; }
+    return rope;
+}
+function setStripU(lane, t) { // lane = { rope, n, s: Float32Array（沿流向的座標，單位：格或像素）, k（每單位的貼圖週期數）, v（流速，單位/秒）, W（貼圖寬）}；鏡像三角波 → 無縫
+    let rope = lane.rope, fr = rope.frame, du = fr.u1 - fr.u0, uv = rope.uv, W = lane.W, ph = lane.k * lane.v * t * lane.dir;
+    for (let j = 0; j < lane.n; j++) {
+        let x = lane.s[j] * lane.k - ph; x -= 2 * Math.floor(x / 2); let m = x < 1 ? x : 2 - x; // 三角波 0→1→0
+        uv[j * 4] = uv[j * 4 + 2] = fr.u0 + du * (1 + m * (W - 2)) / W;
+    }
+}
+// 每條鏈片段 [i0, i1] 的河面動態層：岸邊泡沫帶（左右）+ 急流白浪帶（左 / 右各一）；每片段 4 條 Rope。寬度 / 透明度隨 g（大河倍率）與 turb（湍流量）；窄處（g≈1）幾乎全透明 → 起始區附近維持原本平靜。
+const LANE_DEFS = [
+    { key: 'riv_foam', off: -0.95, hw0: 0.5, hwk: 0.07, base: 0.25, gk: 0.75, tk: 0.45, k: 1 / 6, v: 1.0, W: 256 },
+    { key: 'riv_foam', off: 0.95, hw0: 0.5, hwk: 0.07, base: 0.25, gk: 0.75, tk: 0.45, k: 1 / 6.5, v: 1.2, W: 256 },
+    { key: 'riv_rapids', off: -0.4, hw0: 0.25, hwk: 0.27, base: 0, gk: 0.9, tk: 1, k: 1 / 8, v: 2.6, W: 256 },
+    { key: 'riv_rapids', off: 0.4, hw0: 0.25, hwk: 0.27, base: 0, gk: 0.9, tk: 1, k: 1 / 9, v: 2.2, W: 256 }
+];
+function makeRiverLanes(rp, i0, i1, out, depth, tint) { // out: lane 記錄陣列（呼叫端負責銷毀 rope）；回傳 void
+    let n = i1 - i0 + 1, dir = (rp.k1 === 'fall' || rp.k0 === 'sea') ? -1 : 1;
+    for (let li = 0; li < LANE_DEFS.length; li++) {
+        let d = LANE_DEFS[li], tk = 'px_' + d.key; if (!hasPx(selfRef, tk)) continue;
+        let wv = new Float64Array(n * 4), al = new Float64Array(n), sv = new Float32Array(n), mx = 0;
+        for (let j = 0; j < n; j++) {
+            let i = i0 + j, bh = RIV_HQ * RIV_QW * rp.w[i], g = rp.g[i];
+            let a = rp.a[i] * (d.base + d.gk * sm01(1.15, 3, g)) * (d.base > 0 ? 0.55 + d.tk * rp.turb[i] : 0.3 + 0.7 * rp.turb[i]);
+            let off = d.off * bh, hw = d.hw0 + d.hwk * bh; al[j] = Math.min(1, a); if (a > mx) mx = a;
+            for (let sd = 0; sd < 2; sd++) {
+                let lat = off + (sd === 0 ? hw : -hw), gx = rp.x[i] + rp.nx[i] * lat, gy = rp.y[i] + rp.ny[i] * lat;
+                wv[j * 4 + sd * 2] = offsetX + (gx - gy) * halfWidth; wv[j * 4 + sd * 2 + 1] = offsetY + halfHeight + (gx + gy) * halfHeight;
+            }
+            sv[j] = rp.s[i];
+        }
+        if (mx < 0.04) continue; // 整段都很窄 / 平靜：不建
+        let rope = makeStripRope(tk, undefined, wv, n, al, depth === undefined ? D_LANE : depth, tint);
+        let lane = { rope, n, s: sv, k: d.k, v: d.v, W: d.W, dir };
+        setStripU(lane, 0); out.push(lane);
+    }
+}
+// 瀑布上游河道：崖壁精靈（320x216，ART_S*WF_BIG）的頂端水口（lip）在貼圖座標約 (160, 99)，原圖在口前有一小段河（約 (160,100)→(178,85)）。
+// 由 lip 往「來源山」方向（NE：螢幕右上；nw 鏡像）沿等角軸 2:1 方向畫一條河，起寬 ≈ 水口寬（~30 貼圖像素），往上游略為展寬 + 緩蛇行，後 45% 淡出到森林 / 霧。
+// 深度 = 崖壁精靈深度 + 0.002（高於崖壁精靈本身與其後方所有山；低於前方的山）。每座瀑布 2 條 Rope（底：河帶貼圖；上：白浪），建一次、離開視野只隱藏。
+const WF_LIP = { x: 160, y: 99 }, UP_LEN_TILES = 9, UP_N = 16;
+const fallUps = new Map(), activeUps = [];
+function getFallUpstream(key, fx, fy, ne, tint) {
+    let e = fallUps.get(key);
+    if (e && e.tint === tint) return e;
+    if (e) { e.r1.destroy(); if (e.r2) e.r2.destroy(); fallUps.delete(key); }
+    if (fallUps.size > 64) for (let [k, o] of fallUps) { if (!o.act) { o.r1.destroy(); if (o.r2) o.r2.destroy(); fallUps.delete(k); } }
+    const sc = ART_S * WF_BIG, sg = ne ? 1 : -1;
+    const lx = fx + sg * (WF_LIP.x - 160) * sc, ly = fy + (WF_LIP.y - 203) * sc; // 世界座標的水口
+    const dx = sg * 2 / Math.sqrt(5), dy = -1 / Math.sqrt(5), nx = -dy, ny = dx;   // 往上游單位向量 / 法線
+    const tilePx = Math.hypot(halfWidth, halfHeight), len = UP_LEN_TILES * tilePx; // 沿等角軸 UP_LEN_TILES 格的螢幕長度
+    let wv = new Float64Array(UP_N * 4), wv2 = new Float64Array(UP_N * 4), al = new Float64Array(UP_N), al2 = new Float64Array(UP_N), sv = new Float32Array(UP_N);
+    for (let j = 0; j < UP_N; j++) {
+        let t = j / (UP_N - 1), d = 6 + t * len, mean = Math.sin(t * 5.2 + (fx * 0.013)) * 22 * sm01(0, 0.4, t);
+        let hw = 38 + 52 * sm01(0, 0.55, t), cx = lx + dx * d + nx * mean, cy = ly + dy * d + ny * mean;
+        wv[j * 4] = cx + nx * hw; wv[j * 4 + 1] = cy + ny * hw; wv[j * 4 + 2] = cx - nx * hw; wv[j * 4 + 3] = cy - ny * hw;
+        let h2 = hw * 0.62; wv2[j * 4] = cx + nx * h2; wv2[j * 4 + 1] = cy + ny * h2; wv2[j * 4 + 2] = cx - nx * h2; wv2[j * 4 + 3] = cy - ny * h2;
+        al[j] = sm01(0, 0.05, t) * (1 - sm01(0.5, 1, t)); al[j] = Math.max(al[j], j === 0 ? 0.55 : 0);
+        al2[j] = 0.85 * (1 - sm01(0.05, 0.6, t)) * sm01(0, 0.05, t) + (j === 0 ? 0.3 : 0);
+        sv[j] = len * (1 - t) / tilePx; // 以「格」為單位的流向座標（往下游 = 往 lip，遞增）
+    }
+    let r1 = makeStripRope('px_terrain', 'riv_strip', wv, UP_N, al, 0, tint), r2 = null;
+    try { if (hasPx(selfRef, 'px_riv_rapids')) r2 = makeStripRope('px_riv_rapids', undefined, wv2, UP_N, al2, 0, tint); } catch (err) { r1.destroy(); throw err; }
+    e = { r1, r2, l1: { rope: r1, n: UP_N, s: sv, k: 1 / RIV_REPEAT, v: _flowSpeed * 1.6, W: 512, dir: 1 }, l2: r2 ? { rope: r2, n: UP_N, s: sv, k: 1 / 8, v: 3.2, W: 256, dir: 1 } : null, tint, act: false };
+    setStripU(e.l1, 0); if (e.l2) setStripU(e.l2, 0);
+    fallUps.set(key, e);
+    return e;
+}
 function getBuildTime(level) { let b = Math.floor(10 * Math.pow(1.8, level - 1)); return staff.foreman ? Math.floor(b*0.5) : b; } 
 // {0} {1}... 會被後面的參數取代；缺字時退回英文
 function t(key, ...args) {
@@ -1350,7 +1508,7 @@ const PX_SPRITES = [
     'pool_lv1','pool_lv2','pool_lv3','pool_lv4','pool_lv5',
     'pool_lv1_sunk','pool_lv2_sunk','pool_lv3_sunk','pool_lv4_sunk','pool_lv5_sunk','construct_site_sunk', // v1.0.69：去掉側面的「沉入地面」版池/工地，優先使用；舊圖只在載入失敗時當退路
     'tile_grass1','tile_grass2','tile_sand','tile_shallow','tile_ocean','tile_river','tile_waterfall','tile_mountain',
-    'mt_r1','mt_r2','mt_r3','mt_s1','mt_s2','mt_m1','mt_m2','mt_l1','mt_l2','wf_cascade','wf_cliff','wave_glint',
+    'mt_r1','mt_r2','mt_r3','mt_s1','mt_s2','mt_m1','mt_m2','mt_l1','mt_l2','wf_cascade','wf_cliff','wave_glint','riv_foam','riv_rapids','riv_spray','riv_crest',
     'npc_patrol','npc_sweep','construct_site','worker_tanuki','worker_kappa',
     'worker_tanuki_up','worker_tanuki_down','worker_kappa_up','worker_kappa_down'
 ];
@@ -3455,7 +3613,7 @@ function create() {
                         for (let dx = -2; dx <= 2; dx++) {
                             let tx = icx + dx, ty = icy + dy;
                             if (tx >= 0 && tx < gridSize && ty >= 0 && ty < gridSize && mapData[ty][tx].status !== -7) {
-                                mapData[ty][tx].unlocked = true; invalidateRoutes(); tileViewDirty = true; if (terrainSeamless) invalidateTerrainAt(tx, ty);
+                                mapData[ty][tx].unlocked = true; invalidateRoutes(); tileViewDirty = true; if (terrainSeamless) { invalidateTerrainAt(tx, ty); invalidateRiverNear(tx, ty); }
                             }
                         }
                     }
@@ -3860,7 +4018,7 @@ function create() {
             if (tile.isAdj) {
                 let cost = getTileExpandCost(landBought);
                 if (score >= cost) {
-                    score -= cost; tile.unlocked = true; invalidateRoutes(); tileViewDirty = true; if (terrainSeamless) invalidateTerrainAt(clickGx, clickGy); questStats.expandCount++; landBought++; clearSpawnFailCache(); updateAdjacency(); 
+                    score -= cost; tile.unlocked = true; invalidateRoutes(); tileViewDirty = true; if (terrainSeamless) { invalidateTerrainAt(clickGx, clickGy); invalidateRiverNear(clickGx, clickGy); } questStats.expandCount++; landBought++; clearSpawnFailCache(); updateAdjacency(); 
                     selfRef.cameras.main.flash(200, 255, 255, 255, 0.2); 
                     showFloatingText(p.worldX, p.worldY, t('toastLandOk'), '#55efc4'); selfRef.addExp(50); selfRef.checkQuests();
                 } else { showFloatingText(p.worldX, p.worldY, t('toastLandCost', cost), '#ff7675'); }
@@ -4627,9 +4785,15 @@ const _tDl = new Array(40);
 // v1.0.75：起始區（9x9）內部的地面再畫一份到 D_START_GROUND（= 起始區最小 x+y - 1.5）：高於「大山 / 崖壁」（最大 S0-2.5），低於起始區所有物件（>= S0-0.95）→ 5 倍大的山底鋪到起始區時也不會蓋住草地
 const D_START_GROUND = 2 * centerGrid - 2 * START_HALF - 1.5;
 const D_GROUND = -5, D_ROCK = -4.99, D_ROPE = -4.975, D_STONE = -4.96, D_FALL = -1 + 0.02;
+const D_LANE = D_ROPE + 0.0125; // v1.0.76 河面白浪 / 岸邊泡沫帶：高於所有分塊的河帶（D_ROPE + 分塊偏移 < +0.011），低於岸石（>= D_STONE）→ 跨分塊邊界不會被鄰塊的河帶蓋掉
 function chunkOrder(cx, cy) { return (cx + cy) * 1e-4 + cx * 1e-7; }
 function chunkDepth(base, cx, cy) { return base + chunkOrder(cx, cy); }
 function stoneDepth(Y) { return D_STONE + 0.009 * Math.min(1, Math.max(0, Y / (offsetY + (2 * gridSize + 2) * halfHeight))); } // 岸石：依實際螢幕 y（站底），跨分塊也正確
+function cliffPlacement(x, y) { // 瀑布格 (x,y) 的崖壁精靈：{ ne, fx, fy, depth }（update() 與出水 / 上游河道共用同一算法）
+    let sx = offsetX + (x - y) * halfWidth, sy = offsetY + (x + y) * halfHeight, ne = y > 0 && mapData[y - 1][x].status === -2;
+    let fx = sx + (ne ? 1 : -1) * FALL_FOOT * halfWidth, fy = sy + halfHeight - FALL_FOOT * halfHeight;
+    return { ne, fx, fy, depth: bigSpriteDepth(x + y - BIG_DEPTH_BACK + WF_FRONT_LIFT, fx, fy, WF_EXT.l, WF_EXT.up, WF_EXT.dn) };
+}
 function buildTerrainChunk(cx, cy) { // 例外安全：已建立的顯示物件先登記到 made，任何一步失敗都全數銷毀後再丟出
     let made = [];
     try { return buildTerrainChunkInner(cx, cy, made); } catch (e) { for (let i = made.length - 1; i >= 0; i--) { try { made[i].destroy(); } catch (e2) { /* ignore */ } } throw e; }
@@ -4685,12 +4849,14 @@ function buildTerrainChunkInner(cx, cy, made) {
         }
     }
     // 3) 河流：每個分塊每條鏈片段一條 Rope；岸石；瀑布前景河帶（物件深度 x+y+0.01，瀑布格未解鎖則同山精靈灰色調）
-    let ropes = [], sc = null;
+    let ropes = [], sc = null, lanes = [];
     if (rb) {
         for (let i = 0; i < rb.pieces.length; i++) { let r = makeRopePiece(rb.pieces[i][0], rb.pieces[i][1], rb.pieces[i][2], chunkDepth(D_ROPE, cx, cy)); ropes.push(r); made.push(r); }
+        for (let i = 0; i < rb.pieces.length; i++) { let l0 = lanes.length; makeRiverLanes(rb.pieces[i][0], rb.pieces[i][1], rb.pieces[i][2], lanes); for (let q = l0; q < lanes.length; q++) { ropes.push(lanes[q].rope); made.push(lanes[q].rope); } } // v1.0.76 白浪 / 泡沫帶
         for (let i = 0; i < rb.fronts.length; i++) { // Rope 沒有 setTint：以頂點色表示未解鎖灰色調（與山精靈相同）
-            let f = rb.fronts[i], r = makeRopePiece(f[2], 0, f[2].x.length - 1, f[0] + f[1] + D_FALL - 0.01 - BIG_DEPTH_BACK, mapData[f[1]][f[0]].unlocked ? undefined : 0x8c8c8c);
+            let f = rb.fronts[i], fd = cliffPlacement(f[0], f[1]).depth + 0.001, r = makeRopePiece(f[2], 0, f[2].x.length - 1, fd, mapData[f[1]][f[0]].unlocked ? undefined : 0x8c8c8c);
             ropes.push(r); made.push(r);
+            let l0 = lanes.length; makeRiverLanes(f[2], 0, f[2].x.length - 1, lanes, fd + 0.0002, mapData[f[1]][f[0]].unlocked ? undefined : 0x8c8c8c); for (let q = l0; q < lanes.length; q++) { ropes.push(lanes[q].rope); made.push(lanes[q].rope); }
         }
         for (let i = 0; i < rb.decals.length; i++) {
             let d = rb.decals[i], X = offsetX + (d[0] - d[1]) * halfWidth, Y = offsetY + halfHeight + (d[0] + d[1]) * halfHeight;
@@ -4701,7 +4867,7 @@ function buildTerrainChunkInner(cx, cy, made) {
         sc = []; // 岸石：每顆一個 image，深度依實際螢幕 y（stoneDepth），跨分塊邊界也由下方者在上
         for (let i = 0; i < decals.length; i++) { let im = selfRef.add.image(decals[i][2], decals[i][3], 'px_terrain', decals[i][1]).setOrigin(0, 0).setScale(ART_S).setDepth(stoneDepth(decals[i][0])); sc.push(im); made.push(im); }
     }
-    return { bl: ct, rl: rct, sl: sct, fg, glint, ropes, sc, vis: false }; // bl / rl 欄位存放包住 Blitter 的 Container
+    return { bl: ct, rl: rct, sl: sct, fg, glint, ropes, lanes, sc, vis: false }; // bl / rl 欄位存放包住 Blitter 的 Container
 }
 // 讓包含 (x,y) 及其 8 鄰格的地面分塊失效，下一幀重建（雙格 (x-1..x, y-1..y) 的擁有者分塊必在其中；河流網絡只在載入/覆寫時重算）
 function destroyChunk(ch) {
@@ -4722,6 +4888,19 @@ function invalidateRiverTopology() {
     terrainViewKey = ''; terrainSelKey = ''; tileViewDirty = true; terrainEpoch++;
 }
 function invalidateAllTerrain() { invalidateRiverTopology(); }
+// v1.0.76：解鎖格 (x,y) 會改變「受保護土地」→ 附近大河的寬度要重算。只有 RIV_PROT_RANGE 格內有河才動作：河網作廢（下次建塊惰性重建），並丟掉受影響範圍的分塊（寬度變化只在該格附近，其餘分塊的 Rope 幾何不變）
+function invalidateRiverNear(x, y) {
+    if (!riverNet) return;
+    const R = RIV_PROT_RANGE; let near = false;
+    for (let yy = Math.max(0, y - R); yy <= Math.min(gridSize - 1, y + R) && !near; yy++) for (let xx = Math.max(0, x - R); xx <= Math.min(gridSize - 1, x + R); xx++) { let st = mapData[yy][xx].status; if (st === -3 || st === -4) { near = true; break; } }
+    if (!near) return;
+    riverNet = null;
+    for (let cy = Math.max(0, ((y - R - 2) / TCHUNK) | 0); cy <= Math.min(((gridSize - 1) / TCHUNK) | 0, ((y + R + 2) / TCHUNK) | 0); cy++) for (let cx = Math.max(0, ((x - R - 2) / TCHUNK) | 0); cx <= Math.min(((gridSize - 1) / TCHUNK) | 0, ((x + R + 2) / TCHUNK) | 0); cx++) {
+        let key = cy * 1000 + cx, ch = terrainChunks.get(key);
+        if (ch) { destroyChunk(ch); terrainChunks.delete(key); let vi = terrainVisible.indexOf(ch); if (vi >= 0) terrainVisible.splice(vi, 1); }
+    }
+    terrainViewKey = ''; terrainSelKey = ''; tileViewDirty = true; terrainEpoch++;
+}
 function invalidateTerrainAt(x, y) {
     for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
@@ -4790,21 +4969,34 @@ function updateTerrainChunks(minGx, maxGx, minGy, maxGy, vX, vY, vW, vH) {
         for (let i = glintList.length; i < glintPool.length; i++) glintPool[i].setVisible(false);
     }
 }
+// v1.0.76：河面動態每幀更新：只改 uv 的 u（可見分塊的白浪 / 泡沫帶、瀑布上游河道）與池化水霧精靈的位置 / 透明度 / 縮放。無配置、無新幾何。
+const sprayPool = [], activeSpray = [];
+const SPRAY_DEFS = [[-62, -30, 1.5, 0.55, 0], [64, -26, 1.5, 0.5, 0.35], [0, -16, 1.9, 0.6, 0.6], [4, 30, 1.7, 0.42, 0.15]]; // 相對潭中心（世界像素）：dx, dy, 縮放, 最大 alpha, 週期相位
+function animateRiverLanes(time) {
+    let t = time * 0.001;
+    for (let c = 0; c < terrainVisible.length; c++) { let ls = terrainVisible[c].lanes; if (ls) for (let i = 0; i < ls.length; i++) setStripU(ls[i], t); }
+    for (let i = 0; i < activeUps.length; i++) { let e = activeUps[i]; setStripU(e.l1, t); if (e.l2) setStripU(e.l2, t); }
+    for (let i = 0; i < activeSpray.length; i++) {
+        let im = activeSpray[i], p = (t / 2.6 + im._ph) % 1, a = Math.sin(p * Math.PI);
+        im.setPosition(im._bx, im._by - 34 * p).setAlpha(im._am * a).setScale(im._sc * (0.75 + 0.6 * p));
+    }
+}
 // 河流水流條紋：少量池化小圖沿河帶中心線往下游（瀑布→海）滑動；只改精靈位置（每幀 O(可見條紋)），不重建任何幾何/分塊。Canvas 也可用（只是 alpha 圖片）
 const flowPool = [];
 function updateRiverFlow(time) {
+    if (terrainSeamless) animateRiverLanes(time);
     if (!riverNet || !terrainSeamless || !selfRef.textures.exists('flow_streak')) { for (let i = 0; i < flowPool.length; i++) flowPool[i].setVisible(false); return; }
     if (riverNet.flow === undefined) { // 惰性：每條「方向確定」的鏈（含瀑布端或入海端）每 1.5 格一條
         let list = [];
         for (let c = 0; c < riverNet.chains.length; c++) {
             let rp = riverNet.chains[c]; if (rp.closed) continue;
             let dir = (rp.k0 === 'fall' || rp.k1 === 'sea') ? 1 : (rp.k1 === 'fall' || rp.k0 === 'sea') ? -1 : 0; if (!dir) continue;
-            for (let k = 0, n = Math.floor(rp.L / 1.5); k < n; k++) list.push({ rp, dir, off: (k + hash2(k, rp.id, terrainSN + 1200) * 0.8) * 1.5, lat: (hash2(k, rp.id, terrainSN + 1201) * 2 - 1) * 0.6 });
-            for (let k = 0, n = Math.floor(rp.L / 1.5); k < n; k++) list.push({ rp, dir, off: (k + 0.5 + hash2(k, rp.id, terrainSN + 1202) * 0.4) * 1.5, lat: (hash2(k, rp.id, terrainSN + 1203) * 2 - 1) * 0.6 });
+            for (let k = 0, n = Math.floor(rp.L / 1.5); k < n; k++) list.push({ rp, dir, off: (k + hash2(k, rp.id, terrainSN + 1200) * 0.8) * 1.5, lat: (hash2(k, rp.id, terrainSN + 1201) * 2 - 1) * 0.85 });
+            for (let k = 0, n = Math.floor(rp.L / 1.5); k < n; k++) list.push({ rp, dir, off: (k + 0.5 + hash2(k, rp.id, terrainSN + 1202) * 0.4) * 1.5, lat: (hash2(k, rp.id, terrainSN + 1203) * 2 - 1) * 0.85 });
         }
         riverNet.flow = list;
     }
-    let list = riverNet.flow, wv = selfRef.cameras.main.worldView, used = 0, tt = time * 0.001 * (_flowSpeed), cap = selfRef.sys.game.renderer.type === Phaser.CANVAS ? 40 : 90;
+    let crest = selfRef.textures.exists('px_riv_crest'), list = riverNet.flow, wv = selfRef.cameras.main.worldView, used = 0, tt = time * 0.001 * (_flowSpeed), cap = selfRef.sys.game.renderer.type === Phaser.CANVAS ? 40 : 90;
     for (let i = 0; i < list.length && used < cap; i++) {
         let f = list[i], rp = f.rp, L = rp.L, s = (f.off + tt) % L; if (f.dir < 0) s = L - s;
         let fi = s / RIV_DS, j = Math.min(rp.x.length - 2, Math.max(0, Math.floor(fi))), t = fi - j;
@@ -4815,21 +5007,23 @@ function updateRiverFlow(time) {
         if (X < wv.x - 20 || X > wv.right + 20 || Y < wv.y - 20 || Y > wv.bottom + 20) continue;
         let dx = (rp.x[j + 1] - rp.x[j]) - (rp.y[j + 1] - rp.y[j]), dy = ((rp.x[j + 1] - rp.x[j]) + (rp.y[j + 1] - rp.y[j])) * 0.5; // 螢幕方向（等角）
         let ang = Math.atan2(dy * f.dir, dx * f.dir), im = flowPool[used];
-        if (!im) { im = selfRef.add.image(0, 0, 'flow_streak').setDepth(D_STONE + 0.001); flowPool.push(im); }
-        let ph = Math.sin(((s % 1.5) / 1.5) * Math.PI); // 每條在自己的一小段路程內淡入淡出
-        im.setPosition(X, Y).setRotation(ang).setScale(1.2 + 0.4 * ph, 1).setAlpha(0.15 + 0.6 * ph).setVisible(true); used++;
+        if (!im) { im = selfRef.add.image(0, 0, crest ? 'px_riv_crest' : 'flow_streak').setDepth(D_STONE + 0.001); flowPool.push(im); }
+        let ph = Math.sin(((s % 1.5) / 1.5) * Math.PI), gg = rp.g[j] + (rp.g[j + 1] - rp.g[j]) * t; // 每條在自己的一小段路程內淡入淡出
+        if (crest) im.setPosition(X, Y).setRotation(ang).setScale((0.6 + 0.1 * gg) * (0.8 + 0.4 * ph)).setAlpha((0.25 + 0.6 * ph) * (0.35 + 0.65 * sm01(1, 2.5, gg))).setVisible(true); // 浪脊：大河才明顯，隨寬度放大
+        else im.setPosition(X, Y).setRotation(ang).setScale(1.2 + 0.4 * ph, 1).setAlpha(0.15 + 0.6 * ph).setVisible(true);
+        used++;
     }
     for (let i = used; i < flowPool.length; i++) flowPool[i].setVisible(false);
     for (let i = 0; i < activeSprings.length; i++) activeSprings[i].setAlpha(0.8 + 0.2 * Math.sin(time * 0.006 + i)); // 瀑布底部水霧/泡沫微閃
 }
-const _flowSpeed = 0.6; // 格/秒
+const _flowSpeed = 1.5; // 格/秒（v1.0.76：大河湍急，0.6 → 1.5）
 function updateWaterGlints(time) {
     for (let i = 0; i < glintList.length; i++) glintList[i].img.setAlpha(0.25 + 0.75 * Math.max(0, Math.sin(time * 0.002 + glintList[i].phase)));
 }
 
 // ---- 池化精靈：先以螢幕外框剔除，再取池；池不夠時按需擴充（有上限） ----
 const CULL_M = 64;
-const POOL_CAP = { mt: 6000, cascade: 600, tile: 8000, fog: 8000, sign: 1000, village: 200 };
+const POOL_CAP = { mt: 6000, cascade: 600, tile: 8000, fog: 8000, sign: 1000, village: 200, spray: 64 };
 const _vq = { x: NaN, y: NaN, w: -1, h: -1, e: -1 };
 // 格子投影外框（sx-hw..sx+hw, sy-up..sy+32）是否與視野矩形 vr{x,y,w,h} 相交
 function tileInView(vr, sx, sy, up, hw) {
@@ -4922,6 +5116,8 @@ function update(time) {
     while(activeTiles.length > 0) { let t = activeTiles.pop(); t.setVisible(false); tilePool.push(t); }
     while(activeMt.length > 0) { let m = activeMt.pop(); m.setVisible(false); mtPool.push(m); }
     while(activeCascades.length > 0) { let c = activeCascades.pop(); c.setVisible(false); cascadePool.push(c); }
+    while(activeSpray.length > 0) { let im = activeSpray.pop(); im.setVisible(false); sprayPool.push(im); }
+    while(activeUps.length > 0) { let e = activeUps.pop(); e.act = false; e.r1.setVisible(false); if (e.r2) e.r2.setVisible(false); }
     while(activeSprings.length > 0) { let c = activeSprings.pop(); c.setVisible(false); springPool.push(c); }
     while(activeFogs.length > 0) { let f = activeFogs.pop(); f.setVisible(false); fogPool.push(f); }
     while(activeSigns.length > 0) { let s = activeSigns.pop(); s.setVisible(false); signPool.push(s); }
@@ -4931,6 +5127,7 @@ function update(time) {
     let mk = {
         mt: () => selfRef.add.image(0, 0, 'px_mt_r1').setScale(ART_S * MT_BIG, ART_S * MT_VS * MT_BIG).setVisible(false),
         cascade: () => selfRef.add.image(0, 0, 'px_wf_cliff').setScale(ART_S * WF_BIG).setVisible(false).setOrigin(0.5, WF_CLIFF_OY),
+        spray: () => selfRef.add.image(0, 0, 'px_riv_spray').setVisible(false),
         spring: () => selfRef.add.image(0, 0, 'px_terrain', F_SPRING).setScale(ART_S).setVisible(false).setOrigin(0, 0),
         tile: () => selfRef.add.sprite(0, 0, texOr(selfRef, 'px_tile_grass1', 'grass1')).setScale(hasPx(selfRef, 'px_tile_grass1') ? ART_S : 1).setVisible(false).setOrigin(0.5, 0),
         fog: () => selfRef.add.sprite(0, 0, 'fog').setVisible(false).setOrigin(0.5, 0.5),
@@ -4957,9 +5154,8 @@ function update(time) {
                     m.setTexture('px_' + MT_KEYS[v]).setOrigin(MT_ANCHOR[v][0] / m.width, MT_ANCHOR[v][1] / m.height)
                      .setCrop().setPosition(mpx, mpy).setScale(ART_S * MT_BIG, ART_S * MT_VS * MT_BIG).setDepth(bigSpriteDepth(x + y - BIG_DEPTH_BACK, mpx, mpy, MT_EXT.l, MT_EXT.up, MT_EXT.dn)).setVisible(true); // setCrop()：清掉池中精靈曾當瀑布崖壁時的裁切
                 } else if (st === -4) {
-                    let sx = offsetX + (x - y) * halfWidth, sy = offsetY + (x + y) * halfHeight;
                     let ne = y > 0 && mapData[y - 1][x].status === -2, nw = x > 0 && mapData[y][x - 1].status === -2;
-                    let fx = sx + (ne ? 1 : -1) * FALL_FOOT * halfWidth, fy = sy + halfHeight - FALL_FOOT * halfHeight;
+                    let sx = offsetX + (x - y) * halfWidth, sy = offsetY + (x + y) * halfHeight, fx = sx + (ne ? 1 : -1) * FALL_FOOT * halfWidth, fy = sy + halfHeight - FALL_FOOT * halfHeight;
                     if ((ne || nw) && spriteInView(vr, fx, fy, WF_EXT.l, WF_EXT.up, WF_EXT.dn)) { // v1.0.75：崖壁放大 5 倍（約 800x540）：以實際精靈外框剔除
                         let c = takePooled(cascadePool, activeCascades, mk.cascade, POOL_CAP.cascade); if (!c) continue;
                         activeCascades.push(c);
@@ -4969,6 +5165,14 @@ function update(time) {
                         // v1.0.75 深度：x+y-BIG_DEPTH_BACK+WF_FRONT_LIFT —— 高於同側（同對角線與前後 3 條對角線內）的大山精靈（否則側鄰山 x+y 會蓋住崖壁/瀑布面），仍低於起始區地面覆蓋層與所有起始區物件、💰。
                         c.setTexture('px_wf_cliff').setOrigin(0.5, WF_CLIFF_OY).setFlipX(!ne).setPosition(fx, fy).setScale(ART_S * WF_BIG).setDepth(bigSpriteDepth(x + y - BIG_DEPTH_BACK + WF_FRONT_LIFT, fx, fy, WF_EXT.l, WF_EXT.up, WF_EXT.dn)).setVisible(true);
                         if (mapData[y][x].unlocked) c.clearTint(); else c.setTint(0x8c8c8c);
+                        // v1.0.76：瀑布上游河道（水口 → 往山裡）+ 潭邊水霧（4 團，池化、無分配）
+                        { let ud = c.depth, tintUp = mapData[y][x].unlocked ? undefined : 0x8c8c8c, e = getFallUpstream(y * gridSize + x, fx, fy, ne, tintUp);
+                          e.act = true; e.r1.setDepth(ud + 0.002).setVisible(true); if (e.r2) e.r2.setDepth(ud + 0.0025).setVisible(true); activeUps.push(e);
+                          if (hasPx(selfRef, 'px_riv_spray')) for (let q = 0; q < SPRAY_DEFS.length; q++) {
+                              let sd = SPRAY_DEFS[q], im = takePooled(sprayPool, activeSpray, mk.spray, POOL_CAP.spray); if (!im) break;
+                              im._bx = fx + sd[0]; im._by = fy + sd[1]; im._sc = sd[2]; im._am = sd[3]; im._ph = (sd[4] + hash2(x, y, q + 77)) % 1;
+                              im.setDepth(ud + 0.003).setVisible(true); if (tintUp !== undefined) im.setTint(tintUp); else im.clearTint(); activeSpray.push(im);
+                          } }
                     }
                 }
             }
