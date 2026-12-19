@@ -201,7 +201,7 @@ function carveRivers(sN, seed) {
 
 // v1.0.77：河流不得「憑空出現 / 憑空消失」。walkRiver 在強制瀑布河（allowDead）走進死路時只留下半條河 → 這裡對每個「河格終點既不是瀑布、也不碰海」的死端，
 // 以 Dijkstra（草/沙成本 1、山成本 3 = 山谷峽谷；加雜訊讓路徑蜿蜒）延伸 1 格寬的河到最近的海 / 另一個連通塊的河格。**只新增河格、絕不更動既有河格**（舊存檔由 mapSeed 重生地形，路徑不能變），
-// 且不進入任何起始區（inIslandStart(..,1)）。每條延伸記在 riverExt（含被蓋掉的原狀態），載入存檔時若延伸碰到已解鎖土地 / 覆寫 / 池，整條延伸還原（dropRiverExtensions）。
+// 且不進入任何起始區（inIslandStart(..,1)）。每條延伸記在 riverExt（含被蓋掉的原狀態），載入存檔時若延伸（含 8 鄰）碰到已解鎖土地 / 覆寫 / 池 / 裝飾，整條延伸還原（dropRiverExtensions）。
 const NB4 = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // 4 鄰（與 T_EDGE 同序；本區塊自成一體，測試只切地形段時不依賴後面的 const）
 let riverExt = []; // [{ tiles: [[x, y, 原 status], ...] }]
 const RIVER_EXT_MAX = 2.4e6; // Dijkstra 展開上限（節點）
@@ -298,7 +298,17 @@ function dropRiverExtensions(occupied) { // occupied: (x, y) => bool
     let changed = false;
     for (let e = riverExt.length - 1; e >= 0; e--) {
         let t = riverExt[e].tiles, bad = false;
-        for (let i = 0; i < t.length && !bad; i++) { let s = mapData[t[i][1]][t[i][0]].status; if (s !== -3 && s !== -4) bad = true; else if (mapData[t[i][1]][t[i][0]].unlocked || occupied(t[i][0], t[i][1])) bad = true; }
+        for (let i = 0; i < t.length && !bad; i++) {
+            let x = t[i][0], y = t[i][1], c = mapData[y][x];
+            if ((c.status !== -3 && c.status !== -4) || c.unlocked || occupied(x, y) || inStart(x, y, 1)) { bad = true; break; }
+            // 河帶可見寬度 >= 1 格且會溢出到鄰格：8 鄰有已解鎖的陸地（非河 / 山 / 海）或建築佔地（含池 3x3 保留區 / 覆蓋格 / 裝飾 / 覆寫）→ 整條還原
+            for (let dy = -1; dy <= 1 && !bad; dy++) for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                let nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= gridSize || ny >= gridSize) continue;
+                let n = mapData[ny][nx], ns = n.status;
+                if ((n.unlocked && ns !== -2 && ns !== -3 && ns !== -4 && ns !== -7 && ns !== -8) || occupied(nx, ny)) { bad = true; break; }
+            }
+        }
         if (!bad) continue;
         for (let i = 0; i < t.length; i++) { let c = mapData[t[i][1]][t[i][0]]; if (c.status === -3) c.status = t[i][2]; }
         riverExt.splice(e, 1); changed = true;
@@ -3167,7 +3177,10 @@ function create() {
                 };
                 terrainOverrides.forEach(([x, y]) => overrideTile(x, y, true));
                 { // v1.0.77：generateNewMap 新增的「死端延伸河」若碰到玩家已解鎖土地 / 池 / 裝飾 / 地形覆寫 → 整條延伸還原成原地形（舊存檔的土地與建築絕不被新河蓋掉；該河退回原本的死端，渲染成小池塘）
-                    let occ = new Set(); (data.pools || []).forEach(p => occ.add(p.y * gridSize + p.x)); (data.decors || []).forEach(d => occ.add(d.y * gridSize + d.x));
+                    let occ = new Set(), G = gridSize, add = (x, y) => { if (x >= 0 && y >= 0 && x < G && y < G) occ.add(y * G + x); };
+                    (data.pools || []).forEach(p => { for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) add(p.x + dx, p.y + dy); }); // 同 buildOccSet：池 3x3 保留區（含 4 個覆蓋格）
+                    (data.decors || []).forEach(d => add(d.x, d.y));
+                    terrainOverrides.forEach(([x, y]) => add(x, y));
                     dropRiverExtensions((x, y) => occ.has(y * gridSize + x));
                 }
                 if (!(data.terrainVersion >= 2)) {
