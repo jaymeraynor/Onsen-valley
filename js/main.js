@@ -221,6 +221,16 @@ const MT_BIG = 5, WF_BIG = 5;
 // 起始區地面覆蓋層（D_START_GROUND）與起始區物件（>= 起始區最小 x+y - 0.95）永遠在其上；💰（x+y+0.6）亦然。
 // 起始區北側山脊 x+y <= 起始區最小 x+y(S0) + 6；瀑布深度再 +WF_FRONT_LIFT（高於同側山精靈）→ 最大 = S0 + 6 + 3.5 - 12 = S0 - 2.5 < D_START_GROUND = S0 - 1.5。
 const BIG_DEPTH_BACK = 12, WF_FRONT_LIFT = 3.5;
+// v1.0.76：起始區「前方」（南 / 東 / 西）的山 / 崖壁深度 x+y-12 可高於起始區物件 → 精靈外框與起始區螢幕外框相交者，深度一律夾到 D_START_GROUND 之下（起始區地面覆蓋層與其上所有物件在上）。
+// 💰 擴地標記改用固定高深度帶（高於所有山 / 崖壁最大深度 ~1600，低於 HUD 2000）。
+const D_SIGN_BASE = 1700;
+function startScreenRect() { // 起始 9x9 菱形的螢幕外框（保守取外接矩形）；僅依 START_HALF / centerGrid / 投影，重複使用
+    return { l: offsetX - (2 * START_HALF + 1) * halfWidth, r: offsetX + (2 * START_HALF + 1) * halfWidth, t: offsetY + (2 * centerGrid - 2 * START_HALF) * halfHeight, b: offsetY + (2 * centerGrid + 2 * START_HALF + 2) * halfHeight };
+}
+function bigSpriteDepth(depth, px, py, hw, up, dn) { // 山 / 崖壁：外框碰到起始區 → 深度壓到起始區地面覆蓋層之下
+    const R = startScreenRect();
+    return (px + hw > R.l && px - hw < R.r && py + dn > R.t && py - up < R.b) ? Math.min(depth, D_START_GROUND - 0.5) : depth;
+}
 // 精靈外框（世界像素，相對底部錨點；0.5 = 1/ART_RES）：剔除用。山最大圖 mt_l1/l2：寬 248、錨點上方 146、下方 64（貼圖像素，含餘裕）；崖壁 320x216、錨點上方 203。
 const MT_EXT = { l: Math.ceil(124 * 0.5 * MT_BIG) + 16, up: Math.ceil(146 * 0.5 * MT_VS * MT_BIG) + 16, dn: Math.ceil(64 * 0.5 * MT_VS * MT_BIG) + 16 };
 const WF_EXT = { l: Math.ceil(160 * WF_BIG) + 16, up: Math.ceil(203 / 216 * 108 * WF_BIG) + 16, dn: Math.ceil(5 / 216 * 108 * WF_BIG) + 24 };
@@ -4945,7 +4955,7 @@ function update(time) {
                     activeMt.push(m);
                     if (mapData[y][x].unlocked) m.clearTint(); else m.setTint(0x8c8c8c);
                     m.setTexture('px_' + MT_KEYS[v]).setOrigin(MT_ANCHOR[v][0] / m.width, MT_ANCHOR[v][1] / m.height)
-                     .setCrop().setPosition(mpx, mpy).setScale(ART_S * MT_BIG, ART_S * MT_VS * MT_BIG).setDepth(x + y - BIG_DEPTH_BACK).setVisible(true); // setCrop()：清掉池中精靈曾當瀑布崖壁時的裁切
+                     .setCrop().setPosition(mpx, mpy).setScale(ART_S * MT_BIG, ART_S * MT_VS * MT_BIG).setDepth(bigSpriteDepth(x + y - BIG_DEPTH_BACK, mpx, mpy, MT_EXT.l, MT_EXT.up, MT_EXT.dn)).setVisible(true); // setCrop()：清掉池中精靈曾當瀑布崖壁時的裁切
                 } else if (st === -4) {
                     let sx = offsetX + (x - y) * halfWidth, sy = offsetY + (x + y) * halfHeight;
                     let ne = y > 0 && mapData[y - 1][x].status === -2, nw = x > 0 && mapData[y][x - 1].status === -2;
@@ -4957,7 +4967,7 @@ function update(time) {
                         // 潭中心錨在落水點（河軸線上、距格中心 FALL_FOOT 格），緊接河頭；來源山格的山精靈已在 assignMountainSprites 移除，兩側空山格補山。
                         // 深度 x+y+D_FALL：高於來源/兩側山精靈（x+y-1），低於同對角線上的建築/妖怪。
                         // v1.0.75 深度：x+y-BIG_DEPTH_BACK+WF_FRONT_LIFT —— 高於同側（同對角線與前後 3 條對角線內）的大山精靈（否則側鄰山 x+y 會蓋住崖壁/瀑布面），仍低於起始區地面覆蓋層與所有起始區物件、💰。
-                        c.setTexture('px_wf_cliff').setOrigin(0.5, WF_CLIFF_OY).setFlipX(!ne).setPosition(fx, fy).setScale(ART_S * WF_BIG).setDepth(x + y - BIG_DEPTH_BACK + WF_FRONT_LIFT).setVisible(true);
+                        c.setTexture('px_wf_cliff').setOrigin(0.5, WF_CLIFF_OY).setFlipX(!ne).setPosition(fx, fy).setScale(ART_S * WF_BIG).setDepth(bigSpriteDepth(x + y - BIG_DEPTH_BACK + WF_FRONT_LIFT, fx, fy, WF_EXT.l, WF_EXT.up, WF_EXT.dn)).setVisible(true);
                         if (mapData[y][x].unlocked) c.clearTint(); else c.setTint(0x8c8c8c);
                     }
                 }
@@ -4990,7 +5000,7 @@ function update(time) {
                     else if (tile.status === -4) spr.setTexture(texOr(selfRef,'px_tile_waterfall','waterfall')).setOrigin(0.5, 0);
                     else spr.setTexture((x+y)%2===0 ? texOr(selfRef,'px_tile_grass1','grass1') : texOr(selfRef,'px_tile_grass2','grass2')).setOrigin(0.5, 0);
                     spr.setScale(spr.texture.key.indexOf('px_') === 0 ? ART_S : 1); // 只有 px 貼圖是 2x；程序貼圖維持原尺寸
-                    if (tile.status === -2 && spr.texture.key === 'px_tile_mountain') spr.setScale(ART_S * MT_BIG).setDepth(x + y - BIG_DEPTH_BACK); // v1.0.75：退路山也放大 5 倍（底部錨點不動）並壓到背景
+                    if (tile.status === -2 && spr.texture.key === 'px_tile_mountain') spr.setScale(ART_S * MT_BIG).setDepth(bigSpriteDepth(x + y - BIG_DEPTH_BACK, sx, sy + 16, MT_EXT.l, MT_EXT.up, MT_EXT.dn)); // v1.0.75：退路山也放大 5 倍（底部錨點不動）並壓到背景
                 }
             }
 
@@ -5009,7 +5019,7 @@ function update(time) {
                 if (fog) { fog.setPosition(sx, sy + halfHeight).setDepth(x+y+0.5).setVisible(true); activeFogs.push(fog); }
                 if (tile.isAdj) {
                     let sign = takePooled(signPool, activeSigns, mk.sign, POOL_CAP.sign);
-                    if (sign) { sign.setPosition(sx, sy-10).setDepth(x+y+0.6) /* v1.0.75：大山/崖壁已壓到 x+y-12（+3.5）以下，💰 一定在山之上 */.setVisible(true); activeSigns.push(sign); }
+                    if (sign) { sign.setPosition(sx, sy-10).setDepth(D_SIGN_BASE + (x+y)*0.0001) /* v1.0.76：固定高深度帶，永遠在所有山/崖壁之上、HUD(2000)之下 */.setVisible(true); activeSigns.push(sign); }
                 }
             }
         }
