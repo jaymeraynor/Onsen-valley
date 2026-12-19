@@ -657,9 +657,7 @@ const FALL_FOOT = 0.34;   // 瀑布落水點 / 泡沫中心：自瀑布格中心
 const FRONT_S = 4.0, FRONT_FADE = 1.2, FRONT_IN0 = 0.95, FRONT_IN1 = 1.8, FRONT_GCAP = 2.8; // v1.0.76：5x 崖壁把潭到河之間遮住 → 潭出水口（離河頭 FRONT_IN0..IN1 格淡入）起 FRONT_S 格（+淡出）再畫一份「出水」，深度在崖壁精靈之上；寬度上限 FRONT_GCAP 倍（避免水蓋到鄰近山腳）
 const FRONT_MAX = 40, FRONT_OCC_K = 9, FRONT_OCC_A = 4, FRONT_CLEAR = 5.0; // v1.0.76：出水段長度 = 沿河直到「前方（螢幕下方）不再有大山遮住」連續 FRONT_CLEAR 格（最短 FRONT_S、最長 FRONT_MAX）；深度抬到遮擋它的山之上；寬度上限在 5..14 格內由 FRONT_GCAP 漸放寬到 FRONT_GCAP+1.8
 function frontGCap(d) { return FRONT_GCAP + 1.7 * sm01(4, 12, d); }
-// v1.0.77：出水段寬度 = 主河帶寬度 * gc。近瀑布處限制在 frontGCap 倍（避免水蓋到山腳）；越接近出水段尾端（SEND → END，同時淡出）越回到完整寬度（gc → 1），
-// 於是出水段淡掉的地方，下方的主河帶與它等寬 → 沒有「突然變寬 / 變窄」的寬度階。
-function frontBlend(d, g, SEND, END) { let c = Math.min(1, frontGCap(d) / g); return c + (1 - c) * sm01(SEND - FRONT_FADE * 0.5, END, d); }
+// v1.0.78：出水段與主河帶「同寬」（主河帶近瀑布處本身就受 frontGCap(d) 限制 → 出水段淡出處沒有寬度階）。
 function mtOccludes(x, y) { // 地面點 (x,y) 的螢幕下方（x+k, y+k 一帶，k <= FRONT_OCC_K，橫向 ±FRONT_OCC_A）是否有山格：5x 山精靈可能蓋住這一點
     let tx = Math.floor(x + 0.5), ty = Math.floor(y + 0.5), G = gridSize;
     for (let k = 0; k <= FRONT_OCC_K; k++) for (let a = -FRONT_OCC_A; a <= FRONT_OCC_A; a++) {
@@ -670,16 +668,19 @@ function mtOccludes(x, y) { // 地面點 (x,y) 的螢幕下方（x+k, y+k 一帶
 }
 const RIV_VIS = 0.86, RIV_VIS_LIM = 0.6, RIV_WMIN = 0.4; // 河帶貼圖「可見 alpha 包絡」半寬 = RIV_VIS * 四邊形半寬（alpha >= 0.12 的最遠列，量測自圖集河帶）；可見處離開河流格聯集上限（格）；寬度下限倍率
 const RIV_SIGMA = 1.15, RIV_EDGE_LIM = 0.6; // 低通 sigma（弧長，格）；水邊可離開河流格聯集的最大距離（格）
-// ---- v1.0.76：大河（純視覺；格子狀態 / carveRivers / 河流格聯集完全不變）----
-// 河帶「可見寬度」倍率 RIV_BIG = 5（與 5x 山 / 瀑布一致）。瀑布潭口先以 RIV_BIG_SRC（≈ 5x 潭寬）起跳，沿弧長 RIV_RAMP 格漸寬到 RIV_BIG → 潭與河無縫相接，又不會像一條平鋪的大湖。
-// 起始區 / 已解鎖土地保護（取捨）：不用「深度壓過」的辦法（河在地面層，本來就在建築 / 💰 / 妖怪之下，但會蓋掉已解鎖草地的外觀）；改在幾何端限制：
-//   逐點沿兩側法線每 RIV_PROT_STEP 格取樣，遇到「已解鎖的非河非山非海格」（起始區 9x9 必為其一）前 RIV_PROT_MARGIN 格就是該點寬度上限；
-//   另以曲率上限（可見半寬 <= RIV_CURV_K / 曲率，免得內彎折疊）；兩者再做 min 濾波 + 盒狀模糊（半徑 RIV_TAPER_R 點 ≈ 3 格，總收斂距離約 6 格）→ 寬度平順收回原本 1x。
-//   代價：已解鎖土地旁（以及急彎處）的河變回原寬；未解鎖的土地（有霧遮蓋）旁才是全 5x。解鎖格時 invalidateRiverNear() 會重算受影響範圍的河網（只在附近有河時）。
-//   即使保護失效，起始區地面覆蓋層（D_START_GROUND）與所有物件 / 💰 仍在河之上，起始區 9x9 永遠不會被水蓋住。
-const RIV_BIG = 5, RIV_BIG_SRC = 3.0, RIV_RAMP = 7;
-const RIV_PROT_MARGIN = 0.12, RIV_PROT_STEP = 0.3, RIV_PROT_RANGE = 14, RIV_CURV_K = 1.1, RIV_TAPER_R = 18;
+// ---- v1.0.78：河寬模型（owner：河道忽寬忽窄不自然）----
+// 每條河的「寬度倍率 W」只由**流量**決定，沿流向單調不減、相對變化率 <= RIV_GROW / 格：
+//   1. riverFlow：河格 4 連通圖，離海 BFS 距離 phi（無海的連通塊：離池塘端；流向 = phi 遞減）；流量 Q(格) = 1 + 上游所有格（支流相加；分岔平分）。
+//   2. 目標寬度 T = RIV_W0 + (RIV_BIG - RIV_W0) * (1 - (1 - min(1, Q / RIV_QS))^2)：瀑布潭口 RIV_W0（= 潭出水口寬），Q 越大越寬，到 RIV_BIG 後持平（逐漸飽和、無折角）。
+//   3. 上限（cap）：出水段 frontGCap（離瀑布 12 格內；避免水蓋到山腳）、受保護土地兩側都被夾住時（見下）。cap 沿流向往**上游**取後綴最小值（suffix-min）→ 上游一律不會比下游寬 → 不可能出現「窄了又變寬」。
+//   4. 前向傳遞：W = min(T, 上限, 前一點 * e^(RIV_GROW * ds))（只限制增長速度）；匯流點：流入臂在節點的寬度取最大值 W_node，所有流入臂在節點前以同一速率漸寬到 W_node（河口般的匯合），流出臂自 W_node 起算。
+// 受保護土地（起始區 9x9 / 已解鎖土地 / 建築，皆為 _riverProt）：不縮窄河，而是把河帶**往沒有保護土地的一側平移**（保護側岸線守住、寬度維持）：沿法線兩側量到最近保護格的距離 L / R（<= 0.5 取 0.5 = 河格邊緣），
+//   以 min 濾波 + 盒狀模糊（RIV_PSM 點）平滑成 Ls / Rs（只會更保守），可見半寬 hv <= (Ls + Rs) / 2 才放得下（兩側都被夾住的罕見情形 → 才轉成 cap），平移量 c = clamp(0, hv - Rs, Ls - hv)（河格永遠在河帶內）。
+// 河帶彎道：寬河的中心線先以更大的高斯（flattenBends）反覆拉直到「內岸半徑 >= 可見半寬 / RIV_CURV_K」，位移夾在 RIV_FLAT_DEV 內（河格仍在河帶內）；拉直不了的髮夾彎寧可內岸略折（約 1.6% 取樣點）也不壓窄河（曲率 cap 沿流向往上游傳會把整條河壓成細流）。
+const RIV_BIG = 5, RIV_W0 = 2.8, RIV_QS = 40, RIV_GROW = 0.075;
+const RIV_PROT_MARGIN = 0.12, RIV_PROT_STEP = 0.25, RIV_PROT_RANGE = 26, RIV_CURV_K = 1.1, RIV_PSM = 36, RIV_SHIFT_MAX = 10, RIV_HMIN = 0.4, RIV_FLAT_DEV = 2.4, RIV_FLAT_SIGMA = 2.5;
 let _riverProt = null; // Uint8Array(gridSize^2)：1 = 受保護（已解鎖且不是山 / 河 / 瀑布 / 海）的格；buildRiverNet 期間有效
+let _riverProtCell = null; // Uint8Array：8x8 格一個旗標（該區有保護格）→ 絕大多數河點不用做法線掃描
 let riverNet = null; // { chains: [rp], byChunk: Map key -> { pieces: [[rp,i0,i1]], decals: [], fronts: [] }, pools: Set }（髒標記 = null，由 invalidateRiverTopology 清掉，下次建分塊時惰性重建）
 function sm01(e0, e1, x) { let t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); }
 function chaikin(pts, it) {
@@ -799,85 +800,12 @@ function smoothPolyline(ch, xs, ys, ss, L, tiles) {
     if (closed) { rx.push(rx[0]); ry.push(ry[0]); }
     return [rx, ry];
 }
-// 最終河帶的「可見 alpha 包絡」（半寬 RIV_VIS * RIV_HQ * w，含端點寬度倍率與重採樣後的法線，並檢查點間邊緣中點）離開河流格聯集不得超過 RIV_VIS_LIM：
-// 逐點二分求最大寬度倍率（下限 RIV_WMIN），再 min 濾波 + 盒狀模糊（半徑相同 → 不會超過逐點上限）後乘進 w。河口（海內 SEA_EXT 格）與瀑布源頭（0.5 格）豁免。
-function clampVisibleWidth(rp, tiles) {
-    let n = rp.x.length, closed = rp.closed, m = closed ? n - 1 : n, L = rp.L, sc = [];
-    for (let i = 0; i < m; i++) {
-        let ex = false;
-        for (let e = 0; e < 2; e++) { let kind = e === 0 ? rp.k0 : rp.k1, d = e === 0 ? rp.ss[i] : L - rp.ss[i]; if ((kind === 'fall' && d < 0.5) || (kind === 'sea' && d < SEA_EXT)) ex = true; }
-        let v = 1;
-        if (!ex) {
-            const bad = (f) => { // 本點的邊緣頂點，以及朝兩側鄰點的邊緣中點（河帶在點與點之間是直線）
-                for (let sg = 1; sg >= -1; sg -= 2) {
-                    let h = RIV_VIS * RIV_HQ * rp.w[i] * f, ex_ = rp.x[i] + sg * rp.nx[i] * h, ey_ = rp.y[i] + sg * rp.ny[i] * h;
-                    if (tileDist(tiles, ex_, ey_) > RIV_VIS_LIM) return true;
-                    for (let j = i - 1; j <= i + 1; j += 2) {
-                        if (j < 0 || j >= n) continue;
-                        let hj = RIV_VIS * RIV_HQ * rp.w[j] * f;
-                        if (tileDist(tiles, (ex_ + rp.x[j] + sg * rp.nx[j] * hj) / 2, (ey_ + rp.y[j] + sg * rp.ny[j] * hj) / 2) > RIV_VIS_LIM) return true;
-                    }
-                }
-                return false;
-            };
-            if (bad(1)) {
-                if (bad(RIV_WMIN)) v = RIV_WMIN;
-                else { let lo = RIV_WMIN, hi = 1; for (let q = 0; q < 8; q++) { let mid = (lo + hi) / 2; if (bad(mid)) hi = mid; else lo = mid; } v = lo; }
-            }
-        }
-        sc.push(v);
-    }
-    const R = 3, at = (a, j) => closed ? a[((j % m) + m) % m] : a[Math.min(m - 1, Math.max(0, j))];
-    let mn = [], bt = [];
-    for (let i = 0; i < m; i++) { let v = 9; for (let k = -R; k <= R; k++) v = Math.min(v, at(sc, i + k)); mn.push(v); }
-    for (let i = 0; i < m; i++) { let v = 0; for (let k = -R; k <= R; k++) v += at(mn, i + k); bt.push(v / (2 * R + 1)); }
-    for (let i = 0; i < m; i++) rp.w[i] *= bt[i];
-    if (closed) rp.w[n - 1] = rp.w[0];
-}
-function protHit(px, py) { // 點（地面座標）是否落在「受保護格方塊外擴 RIV_PROT_MARGIN」內
-    let cx = Math.floor(px + 0.5), cy = Math.floor(py + 0.5), fx = px - cx, fy = py - cy, G = gridSize, M = RIV_PROT_MARGIN;
+function protHit(px, py, M) { // 點（地面座標）是否落在「受保護格方塊外擴 M（預設 RIV_PROT_MARGIN）」內
+    if (M === undefined) M = RIV_PROT_MARGIN;
+    let cx = Math.floor(px + 0.5), cy = Math.floor(py + 0.5), fx = px - cx, fy = py - cy, G = gridSize;
     let x0 = fx < -0.5 + M ? cx - 1 : cx, x1 = fx > 0.5 - M ? cx + 1 : cx, y0 = fy < -0.5 + M ? cy - 1 : cy, y1 = fy > 0.5 - M ? cy + 1 : cy;
     for (let ay = y0; ay <= y1; ay++) { if (ay < 0 || ay >= G) continue; for (let ax = x0; ax <= x1; ax++) if (ax >= 0 && ax < G && _riverProt[ay * G + ax]) return true; }
     return false;
-}
-// 大河寬度倍率 g（>= 1）：期望值（瀑布潭口起漸寬 / 死路收窄）∩ 受保護土地上限 ∩ 曲率上限（後兩者先平滑成漸變）。回傳 Float64Array g；呼叫端把 rp.w *= g
-function riverBigFactor(rp, ch) {
-    let n = rp.x.length, closed = rp.closed, m = closed ? n - 1 : n, L = rp.L, prof = new Float64Array(n), cap = new Float64Array(m);
-    for (let i = 0; i < n; i++) {
-        let g = RIV_BIG;
-        for (let e = 0; e < 2; e++) {
-            let kind = e === 0 ? ch.k0 : ch.k1, d = e === 0 ? rp.ss[i] : L - rp.ss[i];
-            if (kind === 'fall') g = Math.min(g, RIV_BIG_SRC + (RIV_BIG - RIV_BIG_SRC) * sm01(0, RIV_RAMP, d));
-            else if (kind === 'dead') g = Math.min(g, 1 + (RIV_BIG - 1) * sm01(0.4, RIV_RAMP, d));
-        }
-        prof[i] = g;
-    }
-    const at = (j) => closed ? ((j % m) + m) % m : Math.min(n - 1, Math.max(0, j));
-    const KW = 6; // 曲率視窗（點）：兩側各 KW 點 = 1 格
-    for (let i = 0; i < m; i++) {
-        let hb = RIV_VIS * RIV_HQ * rp.w[i], want = hb * prof[i], c = prof[i];
-        if (_riverProt && want > hb) { // 受保護土地：沿兩側法線找第一個命中
-            let lim = want;
-            for (let sg = 1; sg >= -1; sg -= 2) {
-                for (let d = 0; d <= lim; d += RIV_PROT_STEP) if (protHit(rp.x[i] + sg * rp.nx[i] * d, rp.y[i] + sg * rp.ny[i] * d)) { lim = Math.max(0, d - RIV_PROT_STEP); break; }
-            }
-            c = Math.min(c, lim / hb);
-        }
-        { // 曲率：兩側各 KW 點的切線夾角 / 弧長
-            let a2 = at(i - KW + 1), b2 = at(i + KW + 1), a0 = at(i - KW - 1), b0 = at(i + KW - 1);
-            let t1x = rp.x[a2] - rp.x[a0], t1y = rp.y[a2] - rp.y[a0], t2x = rp.x[b2] - rp.x[b0], t2y = rp.y[b2] - rp.y[b0];
-            let ang = Math.abs(Math.atan2(t1x * t2y - t1y * t2x, t1x * t2x + t1y * t2y)), kap = ang / (2 * KW * RIV_DS);
-            if (kap > 1e-3) c = Math.min(c, RIV_CURV_K / kap / hb);
-        }
-        cap[i] = Math.max(1, c);
-    }
-    const R = RIV_TAPER_R, ca = (j) => closed ? cap[((j % m) + m) % m] : cap[Math.min(m - 1, Math.max(0, j))];
-    let mn = new Float64Array(m), g = new Float64Array(n);
-    for (let i = 0; i < m; i++) { let v = 99; for (let k = -R; k <= R; k++) v = Math.min(v, ca(i + k)); mn[i] = v; }
-    const ma = (j) => closed ? mn[((j % m) + m) % m] : mn[Math.min(m - 1, Math.max(0, j))];
-    for (let i = 0; i < m; i++) { let v = 0; for (let k = -R; k <= R; k++) v += ma(i + k); g[i] = Math.max(1, Math.min(prof[i], v / (2 * R + 1))); }
-    if (closed) g[n - 1] = g[0];
-    return g;
 }
 function ropePointData(ch, tiles) { // 每點：位置、法線、寬度倍率、透明度、貼圖 u（鏡像重複 0→1→0）
     let closed = ch.closed, pts = closed ? chaikinClosed(ch.pts, RIV_CHAIKIN) : chaikin(ch.pts, RIV_CHAIKIN), r = resampleChain(pts, RIV_DS);
@@ -886,6 +814,8 @@ function ropePointData(ch, tiles) { // 每點：位置、法線、寬度倍率�
         for (let i = 0; i < sm[0].length; i++) q.push([sm[0][i], sm[1][i]]);
         r = resampleChain(q, RIV_DS);
     }
+    let x0 = null, y0 = null;
+    if (!closed) { x0 = Float64Array.from(r.xs); y0 = Float64Array.from(r.ys); flattenBends(r.xs, r.ys, r.ss, r.L, ch); } // v1.0.78：寬河中心線拉直（內岸不折疊）；x0 / y0 = 拉直前（河格仍在河帶內的依據）
     let n = r.xs.length, L = r.L, nn = pointNormals(r.xs, r.ys, closed), nx = nn[0], ny = nn[1];
     let kper = Math.max(1, Math.round(L / RIV_REPEAT)); // 閉合環：整數個鏡像貼圖週期，接縫兩側取樣同一個 texel
     let wf = new Float64Array(n), al = new Float64Array(n), uu = new Float64Array(n);
@@ -896,21 +826,18 @@ function ropePointData(ch, tiles) { // 每點：位置、法線、寬度倍率�
             if (kind === 'sea') { w *= 1 + 0.5 * (1 - sm01(0, 1.1, d)); alpha *= sm01(0, 0.6, d); }       // 河口：末 1 格加寬至 1.5 倍，海內 0.6 格淡出
             else if (kind === 'dead') { w *= 1 - 0.35 * (1 - sm01(0, 0.5, d)); alpha *= sm01(0, 0.4, d); } // 死路：收窄淡出
             else if (kind === 'fall') { w *= 1 + 0.15 * (1 - sm01(0, 0.6, d)); alpha *= sm01(0, 0.15, d); } // 瀑布端：起點即全寬（泡沫蓋住起點）
-            // 匯流端（junc）：透明度由 matchJunctionWidths 依「端點是否落在另一條幹流河帶之內」決定（在內 → 不淡出、寬度對齊；不在內 → 1.2 格淡出），這裡不處理
         }
         wf[i] = w; al[i] = alpha;
         let c = closed ? (i === n - 1 ? 0 : (s / L) * kper) % 1 : (s / RIV_REPEAT) % 1; uu[i] = c < 0.5 ? 2 * c : 2 - 2 * c;
     }
-    if (tiles) clampVisibleWidth({ x: r.xs, y: r.ys, ss: r.ss, L, nx, ny, w: wf, k0: ch.k0, k1: ch.k1, closed }, tiles);
     // v1.0.76：大河寬度（g）與湍流量（turb：瀑布下游 + 沿程斷續的急流段；只用於白浪 / 泡沫帶的透明度）
-    let g = riverBigFactor({ x: r.xs, y: r.ys, ss: r.ss, L, nx, ny, w: wf, closed }, ch), tb = new Float64Array(n);
+    let tb = new Float64Array(n);
     for (let i = 0; i < n; i++) {
-        wf[i] *= g[i];
         let s = r.ss[i], t = sm01(0.3, 0.62, vnoise(s / 2.5, ch.id * 0.37, terrainSN + 1301));
         for (let e = 0; e < 2; e++) { if ((e === 0 ? ch.k0 : ch.k1) === 'fall') t = Math.max(t, 1 - sm01(1, 9, e === 0 ? s : L - s)); } // 瀑布潭下游：整段白浪
         tb[i] = t;
     }
-    return { x: r.xs, y: r.ys, s: r.ss, L, nx, ny, w: wf, a: al, u: uu, g, turb: tb, id: ch.id, k0: ch.k0, k1: ch.k1, closed };
+    return { x: r.xs, y: r.ys, s: r.ss, L, nx, ny, w: new Float64Array(wf), wf, x0, y0, cov: [!!ch.cov0, !!ch.cov1], a: al, u: uu, g: new Float64Array(n).fill(1), turb: tb, id: ch.id, k0: ch.k0, k1: ch.k1, closed }; // w / g 由 riverWidths 寫入
 }
 // 瀑布端「出水」：河帶離河頭 FRONT_S（+FRONT_FADE）格內再畫一份為「物件」（v1.0.76 起深度在崖壁精靈之上，v1.0.75 前只有 0.6 格、只蓋來源山精靈）；遠端在恰好 FRONT_S+FRONT_FADE 處補一個內插斷面（alpha 0）。回傳 [[瀑布格 x, y, 片段]]
 function frontPieces(rp) {
@@ -926,10 +853,10 @@ function frontPieces(rp) {
         let SEND = Math.min(FRONT_MAX, Math.max(FRONT_S, lastOcc + 2.5)), END = SEND + FRONT_FADE, idx = [];
         for (let q = 0; q < n; q++) { let i = end === 0 ? q : n - 1 - q; if (dd(i) <= END) idx.push(i); else break; } // 依離瀑布端由近到遠
         if (!idx.length) continue;
-        let pc = { x: [], y: [], nx: [], ny: [], w: [], u: [], a: [], g: [], turb: [], s: [], k0: rp.k0, k1: rp.k1 };
+        let pc = { x: [], y: [], nx: [], ny: [], w: [], u: [], a: [], g: [], turb: [], s: [], k0: rp.k0, k1: rp.k1, rp };
         for (let q = 0; q < idx.length; q++) {
             let i = idx[q]; pc.x.push(rp.x[i]); pc.y.push(rp.y[i]); pc.nx.push(rp.nx[i]); pc.ny.push(rp.ny[i]); pc.u.push(rp.u[i]); pc.s.push(rp.s[i]);
-            let gc = frontBlend(dd(i), rp.g[i], SEND, END); pc.w.push(rp.w[i] * gc); pc.g.push(rp.g[i] * gc); pc.turb.push(rp.turb[i]);
+            pc.w.push(rp.w[i]); pc.g.push(rp.g[i]); pc.turb.push(rp.turb[i]);
             pc.a.push(rp.a[i] * sm01(FRONT_IN0, FRONT_IN1, dd(i)) * (1 - sm01(SEND, END, dd(i))));
         }
         let i0 = idx[idx.length - 1], i1 = end === 0 ? i0 + 1 : i0 - 1, d0 = dd(i0), d1 = i1 >= 0 && i1 < n ? dd(i1) : -1;
@@ -937,8 +864,8 @@ function frontPieces(rp) {
             let t = (END - d0) / (d1 - d0), lerp = (a, b) => a + (b - a) * t, l = Math.hypot(lerp(rp.nx[i0], rp.nx[i1]), lerp(rp.ny[i0], rp.ny[i1])) || 1, gi = lerp(rp.g[i0], rp.g[i1]);
             pc.x.push(lerp(rp.x[i0], rp.x[i1])); pc.y.push(lerp(rp.y[i0], rp.y[i1]));
             pc.nx.push(lerp(rp.nx[i0], rp.nx[i1]) / l); pc.ny.push(lerp(rp.ny[i0], rp.ny[i1]) / l);
-            pc.w.push(lerp(rp.w[i0], rp.w[i1]) * frontBlend(END, gi, SEND, END)); pc.u.push(lerp(rp.u[i0], rp.u[i1])); pc.a.push(0);
-            pc.g.push(gi * frontBlend(END, gi, SEND, END)); pc.turb.push(lerp(rp.turb[i0], rp.turb[i1])); pc.s.push(lerp(rp.s[i0], rp.s[i1]));
+            pc.w.push(lerp(rp.w[i0], rp.w[i1])); pc.u.push(lerp(rp.u[i0], rp.u[i1])); pc.a.push(0);
+            pc.g.push(gi); pc.turb.push(lerp(rp.turb[i0], rp.turb[i1])); pc.s.push(lerp(rp.s[i0], rp.s[i1]));
         } else pc.a[pc.a.length - 1] = 0;
         if (pc.x.length < 2) continue;
         let e0 = end === 0 ? 0 : n - 1;
@@ -967,35 +894,349 @@ function riverChunkKey(gx, gy) { // 點所在格（格子方塊 [x-.5, x+.5)）�
     let x = Math.min(gridSize - 1, Math.max(0, Math.floor(gx + 0.5))), y = Math.min(gridSize - 1, Math.max(0, Math.floor(gy + 0.5)));
     return ((y / TCHUNK) | 0) * 1000 + ((x / TCHUNK) | 0);
 }
-// v1.0.77：支流（junc 端、落在已併過的幹流河帶內）的寬度不得超過該處幹流的寬度（幹流可能因曲率 / 受保護土地而較窄）；支流末 JUNC_MATCH_R 格內平滑收到幹流寬度 → 沒有比幹流還寬的鈍端冒出來。
-const JUNC_MATCH_R = 6, JUNC_MATCH_K = 0.9;
-function matchJunctionWidths(rps, chains) {
-    let grid = new Map(), key = (x, y) => ((x / 2) | 0) * 100000 + ((y / 2) | 0);
-    for (let ci = 0; ci < rps.length; ci++) {
-        let rp = rps[ci]; if (rp.closed) continue;
-        for (let i = 0; i < rp.x.length; i += 3) { if (rp.s[i] < 0.5 || rp.L - rp.s[i] < 0.5) continue; let k = key(rp.x[i], rp.y[i]), a = grid.get(k); if (!a) grid.set(k, a = []); a.push(ci, i); }
-    }
-    const through = new Uint8Array(rps.length * 2); // 該鏈的 junc 端是否落在別條河帶之內
-    for (let pass = 0; pass < 4; pass++) for (let ci = 0; ci < rps.length; ci++) { // 寬度只會變窄 → 數次迭代收斂（短鏈互相牽連）
-        let rp = rps[ci], n = rp.x.length, R = Math.min(JUNC_MATCH_R, 0.5 * rp.L);
-        for (let e = 0; e < 2; e++) {
-            if ((e === 0 ? rp.k0 : rp.k1) !== 'junc') continue;
-            let ie = e === 0 ? 0 : n - 1, px = rp.x[ie], py = rp.y[ie], best = 9, wT = 0;
-            for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-                let a = grid.get(key(px + dx * 2, py + dy * 2)); if (!a) continue;
-                for (let q = 0; q < a.length; q += 2) { if (a[q] === ci) continue; let o = rps[a[q]], j = a[q + 1]; if (o.a[j] < 0.9) continue; let d = Math.hypot(o.x[j] - px, o.y[j] - py); if (d < best) { best = d; wT = o.w[j]; } }
-            }
-            if (best > 0.4 || wT <= 0) continue;
-            through[ci * 2 + e] = 1;
-            let f = Math.min(1, JUNC_MATCH_K * wT / rp.w[ie]); if (f >= 1) continue;
-            for (let i = 0; i < n; i++) { let d = e === 0 ? rp.s[i] : rp.L - rp.s[i]; if (d >= R) continue; let t = f + (1 - f) * sm01(0, R, d); rp.w[i] *= t; if (rp.g) rp.g[i] *= t; }
+// ---- v1.0.78：流向 / 流量（河格層級）----
+function riverFlow(list, nbrs, isSeaT, isFallT) { // → { phi: Map 格 → 離海（或離池塘端）BFS 距離, Q: Map 格 → 流量（1 + 上游所有格） }
+    const phi = new Map(), Q = new Map(), order = [];
+    const bfs = (q) => {
+        for (let i = 0; i < q.length; i++) phi.set(q[i], 0);
+        for (let h = 0; h < q.length; h++) { let k = q[h], p = phi.get(k), nb = nbrs(k); for (let i = 0; i < nb.length; i++) if (!phi.has(nb[i])) { phi.set(nb[i], p + 1); q.push(nb[i]); } }
+        order.push(q);
+    };
+    let s1 = [], s2 = [];
+    for (let i = 0; i < list.length; i++) if (isSeaT(list[i])) s1.push(list[i]);
+    bfs(s1);
+    for (let i = 0; i < list.length; i++) { let k = list[i]; if (!phi.has(k) && !isFallT(k) && nbrs(k).length === 1) s2.push(k); } // 沒有海的連通塊：流向池塘端
+    bfs(s2);
+    for (let oi = 0; oi < order.length; oi++) {
+        let q = order[oi];
+        for (let h = q.length - 1; h >= 0; h--) { // 由遠到近：把自己的流量平分給下游格
+            let k = q[h], p = phi.get(k), qk = (Q.get(k) || 0) + 1, nb = nbrs(k), dn = [];
+            Q.set(k, qk);
+            for (let i = 0; i < nb.length; i++) if (phi.get(nb[i]) === p - 1) dn.push(nb[i]);
+            for (let i = 0; i < dn.length; i++) Q.set(dn[i], (Q.get(dn[i]) || 0) + qk / dn.length);
         }
     }
-    for (let ci = 0; ci < rps.length; ci++) { // 沒有幹流可蓋住的 junc 端（罕見）：1.2 格內淡出（水池貼圖蓋住端點），不留半透明鈍端
-        let rp = rps[ci], n = rp.x.length;
+    return { phi, Q };
+}
+// 寬河的中心線拉直：違規點（曲率 * 最大可見半寬 > RIV_CURV_K）及其 ±2 格以更大的高斯反覆平滑（最多 4 輪），位移夾在原線 RIV_FLAT_DEV 內（河格仍在河帶內）；鏈端錨定權重同 smoothPolyline。
+function flattenBends(xs, ys, ss, L, ch) {
+    const n = xs.length, KW = 6; if (n < 4 * KW) return;
+    const ox = xs.slice(), oy = ys.slice(), hvMax = RIV_VIS * RIV_HQ * RIV_BIG, rad = Math.ceil(2 * RIV_FLAT_SIGMA / RIV_DS), wts = [];
+    for (let k = 0; k <= rad; k++) wts.push(Math.exp(-0.5 * Math.pow((k * RIV_DS) / RIV_FLAT_SIGMA, 2)));
+    const anc = new Float64Array(n), viol = new Uint8Array(n), dil = new Float64Array(n), wg = new Float64Array(n), gx = new Float64Array(n), gy = new Float64Array(n);
+    for (let i = 0; i < n; i++) anc[i] = anchorWeight(ch, ss[i], L);
+    const cl = (j) => j < 0 ? 0 : j >= n ? n - 1 : j;
+    for (let it = 0; it < 4; it++) {
+        let any = false;
+        for (let i = 0; i < n; i++) {
+            let a2 = cl(i - KW + 1), b2 = cl(i + KW + 1), a0 = cl(i - KW - 1), b0 = cl(i + KW - 1);
+            let t1x = xs[a2] - xs[a0], t1y = ys[a2] - ys[a0], t2x = xs[b2] - xs[b0], t2y = ys[b2] - ys[b0];
+            let ang = Math.abs(Math.atan2(t1x * t2y - t1y * t2x, t1x * t2x + t1y * t2y)), kap = ang / (2 * KW * RIV_DS);
+            viol[i] = kap * hvMax > RIV_CURV_K ? 1 : 0; if (viol[i]) any = true;
+        }
+        if (!any) break;
+        for (let i = 0; i < n; i++) { let v = 0; for (let k = -12; k <= 12; k++) if (viol[cl(i + k)]) { v = 1; break; } dil[i] = v; }
+        for (let i = 0; i < n; i++) { let s = 0; for (let k = -6; k <= 6; k++) s += dil[cl(i + k)]; wg[i] = s / 13 * anc[i]; }
+        for (let i = 0; i < n; i++) {
+            if (wg[i] <= 0) { gx[i] = xs[i]; gy[i] = ys[i]; continue; }
+            let sx = 0, sy = 0, sw = 0;
+            for (let k = -rad; k <= rad; k++) {
+                let j = i + k, px, py;
+                if (j < 0) { j = Math.min(-j, n - 1); px = 2 * xs[0] - xs[j]; py = 2 * ys[0] - ys[j]; }
+                else if (j > n - 1) { j = Math.max(2 * (n - 1) - j, 0); px = 2 * xs[n - 1] - xs[j]; py = 2 * ys[n - 1] - ys[j]; }
+                else { px = xs[j]; py = ys[j]; }
+                let w = wts[Math.abs(k)]; sx += px * w; sy += py * w; sw += w;
+            }
+            gx[i] = sx / sw; gy[i] = sy / sw;
+        }
+        for (let i = 0; i < n; i++) {
+            if (wg[i] <= 0) continue;
+            let nx = xs[i] + wg[i] * (gx[i] - xs[i]), ny = ys[i] + wg[i] * (gy[i] - ys[i]), dx = nx - ox[i], dy = ny - oy[i], d = Math.hypot(dx, dy);
+            if (d > RIV_FLAT_DEV) { nx = ox[i] + dx * RIV_FLAT_DEV / d; ny = oy[i] + dy * RIV_FLAT_DEV / d; }
+            if (_riverProt && (protHit(nx, ny) || protHit(nx + 0.45, ny) || protHit(nx - 0.45, ny) || protHit(nx, ny + 0.45) || protHit(nx, ny - 0.45))) continue; // 中心線不得被拉進保護格 0.45 格內
+            xs[i] = nx; ys[i] = ny;
+        }
+    }
+}
+function protNear(px, py, rg) { // 8x8 格旗標：(px, py) 周圍 rg 格內有沒有保護格
+    const G = gridSize, CW = (G + 7) >> 3;
+    let x0 = Math.max(0, Math.floor(px - rg + 0.5) >> 3), x1 = Math.min(CW - 1, Math.floor(px + rg + 0.5) >> 3), y0 = Math.max(0, Math.floor(py - rg + 0.5) >> 3), y1 = Math.min(CW - 1, Math.floor(py + rg + 0.5) >> 3);
+    for (let cy = y0; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) if (_riverProtCell[cy * CW + cx]) return true;
+    return false;
+}
+function minBlur(a, R) { // min 濾波 + 盒狀模糊（同半徑 → 結果不會大於逐點最小值的原值，保守）
+    const n = a.length, mn = new Float64Array(n), out = new Float64Array(n), cl = (j) => j < 0 ? 0 : j >= n ? n - 1 : j;
+    for (let i = 0; i < n; i++) { let v = 99; for (let k = -R; k <= R; k++) { let t = a[cl(i + k)]; if (t < v) v = t; } mn[i] = v; }
+    for (let i = 0; i < n; i++) { let s = 0; for (let k = -R; k <= R; k++) s += mn[cl(i + k)]; out[i] = s / (2 * R + 1); }
+    return out;
+}
+// 寬度總流程（見檔頭 v1.0.78 註解）：rps / chains 同序；寫入 rp.w（= W * 端點倍率 wf）、rp.g（= W），並依保護土地平移河帶中心線。
+function riverWidths(rps, chains, flow, G) {
+    const KH = RIV_VIS * RIV_HQ, DS = RIV_DS, gr = Math.exp(RIV_GROW * DS), LFREE = 16;
+    const segs = [], nodes = new Map(); let changed = false;
+    const nodeOf = (key) => { let o = nodes.get(key); if (!o) nodes.set(key, o = { inc: [], out: [], W: -2, U: -2, capX: 99 }); return o; };
+    for (let ci = 0; ci < rps.length; ci++) {
+        const rp = rps[ci], ch = chains[ci], n = rp.x.length, wf = rp.wf, closed = rp.closed;
+        const cap = new Float64Array(n).fill(99), A = new Float64Array(n).fill(RIV_SHIFT_MAX);
+        rp.Wf = new Float64Array(n); rp.Ls = null; rp.Rs = null; rp.A = A;
+        if (n < 4) { rp.Wf.fill(RIV_W0); continue; }
+        for (let i = 0; i < n && !closed; i++) { // 端點錨定（平移量）+ 出水段寬度上限
+            let s = rp.s[i];
+            for (let e = 0; e < 2; e++) {
+                let kind = e === 0 ? rp.k0 : rp.k1, d = e === 0 ? s : rp.L - s;
+                if (kind === 'fall') { A[i] *= sm01(-1, 2.5, d); if (d < 12) cap[i] = Math.min(cap[i], frontGCap(d)); }
+                else if (kind === 'sea' || kind === 'dead') A[i] *= sm01(-1, 0.5, d); // 河口 / 池塘端：本來就淡出 / 蓋住，可以自由平移（否則端點的上限會沿鏈傳到整條上游）
+                else if (kind === 'junc') A[i] *= sm01(-1, 1, d); // 匯流端：平移方向與幹流平行，仍在幹流河帶內
+            }
+        }
+        if (_riverProt) { // 保護土地：法線兩側到最近保護格的距離 → 平移 + （兩側都被夾住才）上限
+            const Lr = new Float64Array(n).fill(LFREE), Rr = new Float64Array(n).fill(LFREE); let any = false;
+            for (let i = 0; i < n; i++) {
+                let rg = Math.min(LFREE, 2 * KH * RIV_BIG * wf[i] + 0.3);
+                if (!protNear(rp.x[i], rp.y[i], rg)) continue;
+                for (let sg = 1; sg >= -1; sg -= 2) {
+                    let hit = -1;
+                    for (let d = 0; d <= rg; d += RIV_PROT_STEP) if (protHit(rp.x[i] + sg * rp.nx[i] * d, rp.y[i] + sg * rp.ny[i] * d)) { hit = d; break; }
+                    if (hit < 0) continue;
+                    let lo = Math.max(0, hit - RIV_PROT_STEP), hi = hit;
+                    for (let q = 0; q < 4; q++) { let mid = (lo + hi) / 2; if (protHit(rp.x[i] + sg * rp.nx[i] * mid, rp.y[i] + sg * rp.ny[i] * mid)) hi = mid; else lo = mid; }
+                    (sg > 0 ? Lr : Rr)[i] = Math.max(RIV_HMIN, lo); any = true;
+                }
+            }
+            if (any) {
+                const Ls = minBlur(Lr, RIV_PSM), Rs = minBlur(Rr, RIV_PSM); rp.Ls = Ls; rp.Rs = Rs;
+                for (let i = 0; i < n; i++) cap[i] = Math.min(cap[i], Math.max(RIV_HMIN, Math.min((Ls[i] + Rs[i]) / 2, Ls[i] + A[i], Rs[i] + A[i])) / (KH * Math.min(1, wf[i])) /* 河口 / 瀑布端的加寬倍率（wf > 1）只在端點 1 格內，不放進上限（否則上限沿上游傳遞時被誤縮小） */);
+            }
+        }
+        if (rp.xcap) for (let i = 0; i < n; i++) cap[i] = Math.min(cap[i], rp.xcap[i]); // 第二輪：最終幾何的硬上限（clampProtected 記錄）
+        if (closed) { let c = RIV_W0; for (let i = 0; i < n; i++) c = Math.min(c, cap[i]); rp.Wf.fill(c); continue; }
+        // 路徑（格中心折線）→ 取樣點索引；每個路徑點的流量 / phi
+        const pts = ch.pts, m = pts.length, cum = new Float64Array(m), pj = new Int32Array(m), Qp = new Float64Array(m), ph = new Int32Array(m), has = new Uint8Array(m);
+        for (let j = 1; j < m; j++) cum[j] = cum[j - 1] + Math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1]);
+        const tot = cum[m - 1] || 1; pj[m - 1] = n - 1;
+        for (let j = 1; j < m - 1; j++) {
+            let base = Math.round(cum[j] / tot * (n - 1)), best = Math.max(pj[j - 1], Math.min(n - 1, base)), bd = 1e18;
+            for (let i = Math.max(pj[j - 1], base - 18); i <= Math.min(n - 1, base + 18); i++) { let d = (rp.x[i] - pts[j][0]) * (rp.x[i] - pts[j][0]) + (rp.y[i] - pts[j][1]) * (rp.y[i] - pts[j][1]); if (d < bd) { bd = d; best = i; } }
+            pj[j] = best;
+        }
+        const keyOf = (j) => { let x = pts[j][0], y = pts[j][1]; return (x | 0) === x && (y | 0) === y ? y * G + x : -1; };
+        for (let j = 0; j < m; j++) { let k = keyOf(j); if (k >= 0) { Qp[j] = flow.Q.get(k) || 1; let p = flow.phi.get(k); ph[j] = p === undefined ? -5 : p; has[j] = 1; } }
+        for (let j = 1; j < m; j++) if (!has[j] && has[j - 1]) { Qp[j] = Qp[j - 1]; ph[j] = ph[j - 1]; has[j] = 1; }
+        for (let j = m - 2; j >= 0; j--) if (!has[j] && has[j + 1]) { Qp[j] = Qp[j + 1]; ph[j] = ph[j + 1]; has[j] = 1; }
+        const bj = [0], nl = (ch.nodes || []).slice().sort((p, q) => p - q);
+        for (let q = 0; q < nl.length; q++) if (nl[q] > 0 && nl[q] < m - 1 && nl[q] !== bj[bj.length - 1]) bj.push(nl[q]);
+        bj.push(m - 1);
+        const endPhi = (j) => { // 鏈端：入海 = 最下游，瀑布 = 最上游
+            if (j === 0) { if (rp.k0 === 'sea') return -1; if (rp.k0 === 'fall') return 1e9; }
+            if (j === m - 1) { if (rp.k1 === 'sea') return -1; if (rp.k1 === 'fall') return 1e9; }
+            return ph[j];
+        };
+        for (let q = 0; q + 1 < bj.length; q++) {
+            const ja = bj[q], jb = bj[q + 1], a = pj[ja], b = pj[jb]; if (b <= a) continue;
+            const pa = endPhi(ja), pb = endPhi(jb), dir = (pa === -5 || pb === -5 || pa === pb) ? 1 : (pa > pb ? 1 : -1), len = b - a + 1;
+            const endNode = (j, e) => { if (j > 0 && j < m - 1) return nodeOf(keyOf(j)); let kind = e === 0 ? rp.k0 : rp.k1, k = keyOf(j); return kind === 'junc' && k >= 0 ? nodeOf(k) : null; };
+            const nA = endNode(ja, 0), nB = endNode(jb, 1);
+            const seg = { rp, a, b, dir, len, nA, nB, T: new Float64Array(len), cap: new Float64Array(len), U: null, W: null, busy: false, capBusy: false };
+            let jj = ja;
+            for (let i = a; i <= b; i++) {
+                while (jj < jb - 1 && pj[jj + 1] < i) jj++;
+                let span = Math.max(1, pj[jj + 1] - pj[jj]), fr = Math.min(1, Math.max(0, (i - pj[jj]) / span)), qUp, qDn, pr;
+                if (dir > 0) { qUp = Qp[jj]; qDn = Qp[jj + 1]; pr = fr; } else { qUp = Qp[jj + 1]; qDn = Qp[jj]; pr = 1 - fr; }
+                let Qv = qUp + Math.max(0, Math.min(qDn - qUp, 1)) * pr, t = Math.min(1, Qv / RIV_QS), k = dir > 0 ? i - a : b - i;
+                seg.T[k] = RIV_W0 + (RIV_BIG - RIV_W0) * (1 - (1 - t) * (1 - t)); seg.cap[k] = cap[i];
+            }
+            let sN = dir > 0 ? nA : nB, eN = dir > 0 ? nB : nA;
+            if (sN) sN.out.push(seg); if (eN) eN.inc.push(seg);
+            segs.push(seg);
+        }
+        rp.capArr = cap;
+    }
+    // 上限：沿流向往上游取後綴最小值（節點：流出臂起點的最小值）
+    const nodeU = (nd) => { if (nd.U > -2) return nd.U; nd.U = 99; let u = 99; for (let i = 0; i < nd.out.length; i++) { capSeg(nd.out[i]); if (nd.out[i].U) u = Math.min(u, nd.out[i].U[0]); } nd.U = u; return u; };
+    const capSeg = (seg) => {
+        if (seg.U || seg.capBusy) return; seg.capBusy = true;
+        let eN = seg.dir > 0 ? seg.nB : seg.nA, u = eN ? Math.min(nodeU(eN), eN.capX) : 99, U = new Float64Array(seg.len);
+        for (let k = seg.len - 1; k >= 0; k--) { u = Math.min(u, seg.cap[k]); U[k] = u; }
+        seg.U = U;
+    };
+    // 前向傳遞（增長速度限制）+ 匯流點
+    const resolveNode = (nd) => {
+        if (nd.W > -2) return Math.max(0, nd.W);
+        nd.W = -1; let wm = 0;
+        for (let i = 0; i < nd.inc.length; i++) { let X = nd.inc[i]; runSeg(X); if (X.W) wm = Math.max(wm, X.W[X.len - 1]); }
+        { // 穿過節點（同一條鏈在此有 >= 2 臂：V 形 = 兩臂都流入；P 形 = 一臂流入一臂流出）：穿過的河帶在節點必須連續、支流端不得比它寬（否則鈍端 / 寬度階）
+            // → 節點上限 = 穿過臂能達到的最窄寬度（下一輪沿上游傳遞，整條支流 / 較寬的一臂被壓平；下限 = 最小可見半寬 RIV_HMIN）
+            const cnt = new Map(); for (let i = 0; i < nd.inc.length; i++) cnt.set(nd.inc[i].rp, (cnt.get(nd.inc[i].rp) || 0) + 1); for (let i = 0; i < nd.out.length; i++) cnt.set(nd.out[i].rp, (cnt.get(nd.out[i].rp) || 0) + 1);
+            let eThr = 99, eHi = 0, mx = 0;
+            for (let i = 0; i < nd.inc.length; i++) { let X = nd.inc[i]; if (!X.W) continue; let e = X.W[X.len - 1]; if (cnt.get(X.rp) >= 2) { eThr = Math.min(eThr, e); eHi = Math.max(eHi, e); } else mx = Math.max(mx, e); }
+            if (eThr < 99) {
+                if (Math.max(eHi, mx) > eThr * 1.001) { let c = Math.max(eThr, RIV_HMIN / KH); if (c < nd.capX - 1e-6) { nd.capX = c; changed = true; } }
+                wm = eThr;
+            }
+        }
+        nd.W = wm;
+        if (wm > 0) for (let i = 0; i < nd.inc.length; i++) { // 流入臂在節點前同速率漸寬到 W_node（匯合處同寬）
+            let X = nd.inc[i]; if (!X.W) continue;
+            let k0 = X.len; // 要抬高的區間 [k0, len-1]
+            for (let k = X.len - 1; k >= 0; k--) {
+                let d = (X.len - 1 - k) * DS, vr = wm * Math.exp(-RIV_GROW * d); if (d > 40) break;
+                let v = Math.min(vr, X.U[k]); if (v > X.W[k] + 1e-9) k0 = k; else if (vr <= X.W[k]) break; // W 往上游最多以同速率縮小 → 追上後不會再交錯
+            }
+            if (k0 < 1) k0 = 1; // 起點（節點 / 源頭）的寬度已定，只抬高其後
+            for (let k = k0; k < X.len; k++) { // 抬高後再做一次增長速度限制（上限卡住時寧可節點端略窄，也不要出現寬度階）
+                let d = (X.len - 1 - k) * DS, v = Math.min(wm * Math.exp(-RIV_GROW * d), X.U[k]), cur = X.W[k];
+                if (v > cur) cur = v;
+                if (k > 0) cur = Math.min(cur, X.W[k - 1] * gr);
+                X.W[k] = Math.max(X.W[k], cur);
+            }
+        }
+        return wm;
+    };
+    const runSeg = (seg) => {
+        if (seg.W || seg.busy) return; seg.busy = true;
+        const sN = seg.dir > 0 ? seg.nA : seg.nB, W = new Float64Array(seg.len);
+        let sw = sN ? resolveNode(sN) : 0;
+        if (sN) for (let i = 0; i < sN.inc.length; i++) if (sN.inc[i].rp === seg.rp && sN.inc[i].W) sw = sN.inc[i].W[sN.inc[i].len - 1]; // 同一條鏈穿過節點：沿用本鏈流入端的寬度（連續；其餘支流在上游已盡量漸寬追平）
+        let prev = sw > 0 ? Math.min(sw, seg.U[0]) : Math.min(seg.T[0], seg.U[0]);
+        W[0] = prev;
+        for (let k = 1; k < seg.len; k++) { prev = Math.min(seg.U[k], Math.max(prev, Math.min(seg.T[k], prev * gr))); W[k] = prev; } // 單調不減（T 因流向不明 / 迴圈而略低時維持原寬）
+        seg.W = W;
+    };
+    for (let it = 0; it < 16; it++) { // 節點上限（V 形 / 穿過節點）只會變小 → 數輪收斂
+        changed = false;
+        if (it > 0) { for (let i = 0; i < segs.length; i++) { segs[i].U = null; segs[i].W = null; segs[i].busy = false; segs[i].capBusy = false; } for (const [, nd] of nodes) { nd.W = -2; nd.U = -2; } }
+        for (let i = 0; i < segs.length; i++) capSeg(segs[i]);
+        for (let i = 0; i < segs.length; i++) runSeg(segs[i]);
+        for (const [, nd] of nodes) resolveNode(nd);
+        if (!changed) break;
+    }
+    for (let i = 0; i < segs.length; i++) { // 寫回（節點共用取樣點：各臂值相同；取最大）
+        const s = segs[i], Wf = s.rp.Wf;
+        for (let k = 0; k < s.len; k++) { let ix = s.dir > 0 ? s.a + k : s.b - k; if (s.W[k] > Wf[ix]) Wf[ix] = s.W[k]; }
+    }
+    for (let ci = 0; ci < rps.length; ci++) {
+        const rp = rps[ci], n = rp.x.length, Wf = rp.Wf, wf = rp.wf, cap = rp.capArr;
+        for (let i = 0; i < n; i++) { if (Wf[i] <= 0) Wf[i] = Math.min(RIV_W0, cap ? cap[i] : 99); rp.g[i] = Wf[i]; rp.w[i] = Wf[i] * wf[i]; }
+        if (rp.x0) for (let i = 0; i < n; i++) { // 河帶很窄處（保護土地夾出來的）中心線不得離開拉直前的線太遠：河格要留在河帶內
+            let dx = rp.x[i] - rp.x0[i], dy = rp.y[i] - rp.y0[i], d = Math.hypot(dx, dy), al = Math.max(0, KH * rp.w[i] - 0.45);
+            if (d > al && d > 1e-9) { rp.x[i] = rp.x0[i] + dx * al / d; rp.y[i] = rp.y0[i] + dy * al / d; }
+        }
+        if (rp.Ls) for (let i = 0; i < n; i++) { // 往沒有保護土地的一側平移（保護側岸線守住）
+            let hv = KH * rp.w[i], lo = hv - rp.Rs[i], hi = rp.Ls[i] - hv, c = lo > 0 ? lo : hi < 0 ? hi : 0;
+            if (lo > hi) c = (lo + hi) / 2;
+            c = Math.max(-rp.A[i], Math.min(rp.A[i], c));
+            if (c) { rp.x[i] += rp.nx[i] * c; rp.y[i] += rp.ny[i] * c; }
+        }
+        rp.Wf = rp.Ls = rp.Rs = rp.A = rp.capArr = rp.x0 = rp.y0 = null;
+    }
+}
+// v1.0.78 最終保護夾制：riverWidths 的保護距離是在「最後的中心線調整 / 端點加寬（wf > 1）」之前量的，且下限 RIV_HMIN 會強制 0.4 格 → 可見水面可能侵入保護格。
+// 這裡用「最終幾何」（最終中心 + 法線 + 最終寬度，含斷面之間的邊緣中點）重新量：法線上實際可用的空間 [-Rc, Lc]（不設下限），寬度縮到放得下為止（必要時低於 RIV_HMIN，
+// 兩側都被夾死的格 → alpha 淡出），並把中心沿法線最小量地推向空側。端點加寬倍率先放棄（河口 / 瀑布端 wf → 1）才縮基準寬度；縮窄量以 RIV_GROW 速率往兩側漸變（不留階）。
+function clampProtected(rps, rec) { // rec = true：同時把各點的硬上限記到 rp.xcap（回傳是否有）供第二輪 riverWidths 當寬度上限（沿上游傳遞 → 保持單調，不留腰）
+    if (!_riverProt) return false;
+    let recd = false;
+    const KH = RIV_VIS * RIV_HQ, EPS = 0.01, EXTRA = 1.5, STEP = 0.05, gr = Math.exp(RIV_GROW * RIV_DS);
+    for (let ci = 0; ci < rps.length; ci++) {
+        const rp = rps[ci], n = rp.x.length; if (rp.closed || n < 4) continue;
+        const glw = new Float64Array(n).fill(Infinity), C = new Float64Array(n), cx = new Float64Array(n), cy = new Float64Array(n);
+        let any = false;
+        for (let i = 0; i < n; i++) {
+            cx[i] = rp.x[i]; cy[i] = rp.y[i];
+            if (!(rp.a[i] > 0.05)) continue;
+            const h = KH * rp.w[i], rg = h + EXTRA; if (!protNear(rp.x[i], rp.y[i], rg)) continue;
+            let free = [rg, rg];
+            for (let q = 0; q < 2; q++) {
+                const sg = q === 0 ? 1 : -1, ex = sg * rp.nx[i], ey = sg * rp.ny[i];
+                if (protHit(rp.x[i], rp.y[i], EPS)) { free[q] = 0; continue; }
+                for (let d = STEP; d <= rg + 1e-9; d += STEP) if (protHit(rp.x[i] + ex * d, rp.y[i] + ey * d, EPS)) {
+                    let lo = d - STEP, hi = d; for (let b = 0; b < 6; b++) { const mid = (lo + hi) / 2; if (protHit(rp.x[i] + ex * mid, rp.y[i] + ey * mid, EPS)) hi = mid; else lo = mid; }
+                    free[q] = lo; break;
+                }
+            }
+            if (free[0] >= rg && free[1] >= rg) continue;
+            let smax = EXTRA; // 匯流端 / 瀑布端錨在格中心（接縫、河帶要連續）：靠近端點時不得平移
+            for (let e = 0; e < 2; e++) { const kd = e === 0 ? rp.k0 : rp.k1; if (kd === 'junc' || kd === 'fall') smax = Math.min(smax, EXTRA * Math.min(1, Math.max(0, (e === 0 ? rp.s[i] : rp.L - rp.s[i]) - 0.15) / 1.0)); }
+            const hn = Math.min(h, (free[0] + free[1]) / 2, free[0] + smax, free[1] + smax), c = Math.max(-free[1] + hn, Math.min(free[0] - hn, 0));
+            if (hn < h - 1e-9) glw[i] = hn / KH;
+            if (c) { C[i] = c; cx[i] = rp.x[i] + rp.nx[i] * c; cy[i] = rp.y[i] + rp.ny[i] * c; }
+            any = true;
+        }
+        if (!any) continue;
+        const wn = new Float64Array(n), gb = new Float64Array(n), pr = new Float64Array(n);
+        const fin = () => { // 由各點的硬上限 glw 算出基準寬 gb / 最終寬 wn：上限往兩側以增長速率漸變；端點加寬在上限內才保留
+            for (let i = 0; i < n; i++) pr[i] = glw[i];
+            for (let i = 1; i < n; i++) pr[i] = Math.min(pr[i], pr[i - 1] * gr);
+            for (let i = n - 2; i >= 0; i--) pr[i] = Math.min(pr[i], pr[i + 1] * gr);
+            for (let i = 0; i < n; i++) { gb[i] = Math.min(rp.g[i], pr[i]); wn[i] = Math.min(gb[i] * rp.wf[i], glw[i]); }
+        };
+        const bad = (i) => { // 斷面 i 與 i + 1 之間：邊緣中點與中心線中點（最終幾何）是否落入保護格
+            if (!(rp.a[i] > 0.05) || !(rp.a[i + 1] > 0.05)) return false;
+            const h0 = KH * wn[i], h1 = KH * wn[i + 1];
+            if (protHit((cx[i] + cx[i + 1]) / 2, (cy[i] + cy[i + 1]) / 2, EPS)) return true;
+            for (let sg = -1; sg <= 1; sg += 2) for (const f of [0.25, 0.5, 0.75]) {
+                const ax = cx[i] + sg * rp.nx[i] * h0, ay = cy[i] + sg * rp.ny[i] * h0, bx = cx[i + 1] + sg * rp.nx[i + 1] * h1, by = cy[i + 1] + sg * rp.ny[i + 1] * h1;
+                if (protHit(ax + (bx - ax) * f, ay + (by - ay) * f, EPS)) return true;
+            }
+            return false;
+        };
+        fin();
+        for (let round = 0; round < 10; round++) {
+            let ch = false;
+            for (let i = 0; i + 1 < n; i++) if (bad(i)) { const k = round < 9 ? 0.8 : 0.02; glw[i] = Math.min(glw[i], wn[i] * k); glw[i + 1] = Math.min(glw[i + 1], wn[i + 1] * k); ch = true; }
+            if (!ch) break; fin();
+        }
+        for (let i = 0; i < n; i++) {
+            if (pr[i] === Infinity && !C[i]) continue;
+            rp.x[i] = cx[i]; rp.y[i] = cy[i]; rp.g[i] = gb[i]; rp.w[i] = wn[i];
+            const hh = KH * wn[i]; if (hh < 0.12) rp.a[i] *= sm01(0.02, 0.12, hh); // 兩側都被夾死：淡出（不外溢）
+        }
+        if (rec) { // 記成寬度上限時以 RIV_HMIN 為下限（中心被推過頭的暫態不能把整條上游壓成 0）；真正的夾制仍用 glw（可低於下限）
+            let xc = rp.xcap || null; for (let i = 0; i < n; i++) if (glw[i] < Infinity) { if (!xc) xc = new Float64Array(n).fill(99); const v = Math.max(glw[i], RIV_HMIN / KH); if (v < xc[i] - 1e-4) { xc[i] = v; recd = true; } } if (xc) rp.xcap = xc; }
+    }
+    if (rec) { // 匯流節點：各臂（含穿過的幹流）法線不同、量到的空間不同 → 節點 0.6 格內的上限取最小值，套到各臂端點 1 格內（否則下游被夾窄、支流仍寬 = 匯流處下游變窄）
+        const grid = new Map(), NP = 6, key = (x, y) => Math.floor(x) * 100000 + Math.floor(y);
+        for (let ci = 0; ci < rps.length; ci++) { const rp = rps[ci]; if (!rp.xcap) continue; for (let i = 0; i < rp.x.length; i++) if (rp.xcap[i] < 99) { const k = key(rp.x[i], rp.y[i]); let g = grid.get(k); if (!g) grid.set(k, g = []); g.push(rp.x[i], rp.y[i], rp.xcap[i]); } }
+        const wg = new Map(); // 本輪各點基準寬（g）：支流端不得比節點上被夾窄的其他臂寬
+        for (let ci = 0; ci < rps.length; ci++) { const rp = rps[ci]; for (let i = 0; i < rp.x.length; i += 2) { const k = key(rp.x[i], rp.y[i]); let g = wg.get(k); if (!g) wg.set(k, g = []); g.push(ci, rp.x[i], rp.y[i], rp.g[i]); } }
+        for (let ci = 0; ci < rps.length; ci++) {
+            const rp = rps[ci], n = rp.x.length; if (rp.closed || n < 4) continue;
+            for (let e = 0; e < 2; e++) {
+                if ((e ? rp.k1 : rp.k0) !== 'junc') continue;
+                const ie = e ? n - 1 : 0, px = rp.x[ie], py = rp.y[ie]; let v = 99;
+                for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const g = grid.get(key(px + dx, py + dy)); if (g) for (let q = 0; q < g.length; q += 3) if (Math.hypot(g[q] - px, g[q + 1] - py) < 0.6) v = Math.min(v, g[q + 2]); }
+                { let wv = 99, wself = rp.g[ie]; for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const g = wg.get(key(px + dx, py + dy)); if (g) for (let q = 0; q < g.length; q += 4) if (g[q] !== ci && Math.hypot(g[q + 1] - px, g[q + 2] - py) < 0.9) wv = Math.min(wv, g[q + 3]); } if (wv < wself * 0.98) v = Math.min(v, Math.max(wv, 0.6 * RIV_HMIN / KH)); }
+                if (v >= 99) continue;
+                if (!rp.xcap) rp.xcap = new Float64Array(n).fill(99);
+                for (let q = 0; q <= NP && q < n; q++) { const i = e ? n - 1 - q : q; if (v < rp.xcap[i] - 1e-4) { rp.xcap[i] = v; recd = true; } }
+            }
+        }
+    }
+    return recd;
+}
+// v1.0.78：匯流端（junc）若端點落在「另一條河帶」之內（河帶很寬，非併過的節點也常如此）就不淡出（寬度已由 riverWidths 對齊），否則 1.2 格淡出（水池貼圖蓋住端點，不留半透明鈍端）。
+function junctionFades(rps) {
+    let grid = null; const CS = 8, key = (x, y) => ((x / CS) | 0) * 100000 + ((y / CS) | 0);
+    for (let ci = 0; ci < rps.length; ci++) {
+        const rp = rps[ci], n = rp.x.length;
         for (let e = 0; e < 2; e++) {
-            if ((e === 0 ? rp.k0 : rp.k1) !== 'junc' || through[ci * 2 + e]) continue;
-            for (let i = 0; i < n; i++) { let d = e === 0 ? rp.s[i] : rp.L - rp.s[i]; if (d < 1.2) rp.a[i] *= sm01(0, 1.2, d); }
+            if ((e === 0 ? rp.k0 : rp.k1) !== 'junc') continue;
+            const ie = e === 0 ? 0 : n - 1, px = rp.x[ie], py = rp.y[ie], hw = RIV_VIS * RIV_HQ * rp.w[ie];
+            let covered = rp.cov && rp.cov[e];
+            if (!grid) { grid = new Map(); for (let cj = 0; cj < rps.length; cj++) { const o = rps[cj]; if (o.closed) continue; for (let i = 0; i < o.x.length; i += 3) { if (o.s[i] < 0.5 || o.L - o.s[i] < 0.5 || o.a[i] < 0.9) continue; const k = key(o.x[i], o.y[i]); let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(cj, i); } } }
+            if (!covered) {
+                const cx = (px / CS) | 0, cy = (py / CS) | 0;
+                for (let dx = -1; dx <= 1 && !covered; dx++) for (let dy = -1; dy <= 1 && !covered; dy++) {
+                    const a = grid.get((cx + dx) * 100000 + (cy + dy)); if (!a) continue;
+                    for (let q = 0; q < a.length; q += 2) { if (a[q] === ci) continue; const o = rps[a[q]], j = a[q + 1], ho = RIV_VIS * RIV_HQ * o.w[j]; if (ho >= 0.8 * hw && Math.hypot(o.x[j] - px, o.y[j] - py) < Math.max(0.45, 0.9 * ho)) { covered = true; break; } }
+                }
+            }
+            if (covered && rp.cov && rp.cov[e]) { // 旗標說被幹流蓋住，但保護土地把幹流夾得比這條臂窄很多（< 0.8 倍）→ 臂端會凸出鈍端，改成淡出
+                let near = false, ok = false; const cx = (px / CS) | 0, cy = (py / CS) | 0;
+                for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const a = grid.get((cx + dx) * 100000 + (cy + dy)); if (!a) continue; for (let q = 0; q < a.length; q += 2) { if (a[q] === ci) continue; const o = rps[a[q]], j = a[q + 1]; if (Math.hypot(o.x[j] - px, o.y[j] - py) < 0.9) { near = true; if (RIV_VIS * RIV_HQ * o.w[j] >= 0.8 * hw) ok = true; } } }
+                if (near && !ok) covered = false;
+            }
+            if (!covered) for (let i = 0; i < n; i++) { const d = e === 0 ? rp.s[i] : rp.L - rp.s[i]; if (d < 1.2) rp.a[i] *= sm01(0, 1.2, d); }
         }
     }
 }
@@ -1070,7 +1311,8 @@ function buildRiverNet() {
                     let A = chains[mi.ci], B = chains[mj.ci];
                     let pa = mi.e === 1 ? A.pts.slice() : A.pts.slice().reverse(), kA = mi.e === 1 ? A.k0 : A.k1, nA = mi.e === 1 ? A.n0 : A.n1;
                     let pb = mj.e === 0 ? B.pts.slice() : B.pts.slice().reverse(), kB = mj.e === 0 ? B.k1 : B.k0, nB = mj.e === 0 ? B.n1 : B.n0;
-                    chains.push({ pts: pa.concat(pb.slice(1)), k0: kA, k1: kB, id: A.id, closed: false, n0: nA, n1: nB });
+                    let ndA = (A.nodes || []).map(j => mi.e === 1 ? j : A.pts.length - 1 - j), ndB = (B.nodes || []).map(j => (mj.e === 0 ? j : B.pts.length - 1 - j) + pa.length - 1); // 穿過節點在鏈路徑點的索引（riverWidths 依此把鏈切成上下游臂）
+                    chains.push({ pts: pa.concat(pb.slice(1)), k0: kA, k1: kB, id: A.id, closed: false, n0: nA, n1: nB, nodes: ndA.concat([pa.length - 1], ndB) });
                     A.dead = true; B.dead = true; thruNodes.add(node); merged = true; arr[i] = arr[j] = null; break;
                 }
             }
@@ -1078,7 +1320,6 @@ function buildRiverNet() {
         if (!merged) break;
         chains = chains.filter(c => !c.dead);
     }
-    for (let ci = 0; ci < chains.length; ci++) { let c = chains[ci]; c.cov0 = c.k0 === 'junc' && thruNodes.has(c.n0); c.cov1 = c.k1 === 'junc' && thruNodes.has(c.n1); }
     for (let li = 0; li < list.length; li++) { // 孤立河流格（無河流鄰格）：沿延伸臂的短帶（兩端收口），完全沒有臂 → 水池
         let t = list[li]; if (nbrs(t).length) continue;
         let ex = exts(t), x = t % G, y = (t / G) | 0;
@@ -1106,12 +1347,19 @@ function buildRiverNet() {
             else chains.push({ pts: [[x, y]].concat(ex[i].p), k0: 'junc', k1: 'sea', id: t + 13, closed: false });
         }
     }
+    for (let ci = 0; ci < chains.length; ci++) { // 匯流端是否落在「穿過」的幹流河帶內（含瀑布 / 入海短鏈的 junc 端）
+        let c = chains[ci], p = c.pts, a = p[0], b = p[p.length - 1];
+        c.cov0 = c.k0 === 'junc' && thruNodes.has(a[1] * G + a[0]); c.cov1 = c.k1 === 'junc' && thruNodes.has(b[1] * G + b[0]);
+    }
+    const flow = riverFlow(list, nbrs, (k) => { let x = k % G, y = (k / G) | 0; for (let e = 0; e < 4; e++) { let nx = x + T_EDGE[e][0], ny = y + T_EDGE[e][1]; if (nx >= 0 && ny >= 0 && nx < G && ny < G) { let s = mapData[ny][nx].status; if (s === -7 || s === -8) return true; } } return false; },
+        (k) => { let x = k % G, y = (k / G) | 0; return mapData[y][x].status === -4 && ((y > 0 && mapData[y - 1][x].status === -2) || (x > 0 && mapData[y][x - 1].status === -2)); });
     _riverProt = new Uint8Array(G * G); // 受保護格（見 RIV_BIG 註解）：已解鎖且非 山 / 河 / 瀑布 / 海；起始區 9x9 一律保護（已解鎖，這裡再保險）
     for (let y = 0; y < G; y++) {
         let row = mapData[y];
         for (let x = 0; x < G; x++) { let t = row[x], st = t.status; if (t.unlocked && st !== -2 && st !== -3 && st !== -4 && st !== -7 && st !== -8) _riverProt[y * G + x] = 1; }
     }
     for (let y = centerGrid - START_HALF + 1; y <= centerGrid + START_HALF; y++) for (let x = centerGrid - START_HALF + 1; x <= centerGrid + START_HALF; x++) _riverProt[y * G + x] = 1;
+    { const CW = (G + 7) >> 3; _riverProtCell = new Uint8Array(CW * CW); for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) if (_riverProt[y * G + x]) _riverProtCell[(y >> 3) * CW + (x >> 3)] = 1; }
     let byChunk = new Map();
     const bucket = (key) => { let b = byChunk.get(key); if (!b) { b = { pieces: [], decals: [], fronts: [], bb: { x0: 1e18, x1: -1e18, y0: 1e18, y1: -1e18 } }; byChunk.set(key, b); } return b; };
     // v1.0.77：分塊的河帶螢幕外框（頂點實際位置）：5x 河帶 / 出水段的頂點可離開所屬分塊數百 px，分塊選取要用它（見 updateTerrainChunks），否則河在分塊邊界被切掉 / 平移時突然冒出
@@ -1120,7 +1368,17 @@ function buildRiverNet() {
     for (let ci = 0; ci < chains.length; ci++) {
         rps.push(ropePointData(chains[ci], tiles));
     }
-    matchJunctionWidths(rps, chains);
+    riverWidths(rps, chains, flow, G); // v1.0.78：流量寬度 / 單調 / 匯流 / 保護土地平移
+    { // v1.0.78：以最終幾何（含端點加寬 / 最後的中心線調整）夾制保護格。第一輪只量「哪些點放不下」→ 當上限餵回 riverWidths 重算（上限沿上游傳遞，單調不變），第二輪再夾一次保底。
+        const snap = rps.map(rp => ({ x: Float64Array.from(rp.x), y: Float64Array.from(rp.y), x0: rp.x0 && Float64Array.from(rp.x0), y0: rp.y0 && Float64Array.from(rp.y0), a: Float64Array.from(rp.a) }));
+        let again = clampProtected(rps, true);
+        for (let it = 0; again && it < 12; it++) { // 上限只會變小：直到不再有新的收緊（定點）或最多 12 輪重算（最後一輪不再記錄，直接以夾制結果為準）
+            for (let ci = 0; ci < rps.length; ci++) { const rp = rps[ci], sn = snap[ci]; rp.x = Float64Array.from(sn.x); rp.y = Float64Array.from(sn.y); rp.x0 = sn.x0 && Float64Array.from(sn.x0); rp.y0 = sn.y0 && Float64Array.from(sn.y0); rp.a = Float64Array.from(sn.a); rp.w = new Float64Array(rp.wf); rp.g = new Float64Array(rp.x.length).fill(1); }
+            riverWidths(rps, chains, flow, G); again = clampProtected(rps, it < 11);
+        }
+        for (let ci = 0; ci < rps.length; ci++) rps[ci].xcap = null;
+    }
+    junctionFades(rps);
     for (let ci = 0; ci < chains.length; ci++) {
         let rp = rps[ci];
         let n = rp.x.length, a = 0;
@@ -1136,7 +1394,7 @@ function buildRiverNet() {
         let fp = frontPieces(rp);
         for (let i = 0; i < fp.length; i++) { let bk = bucket(((fp[i][1] / TCHUNK) | 0) * 1000 + ((fp[i][0] / TCHUNK) | 0)); bk.fronts.push(fp[i]); boxAdd(bk, fp[i][2], 0, fp[i][2].x.length - 1); }
     }
-    _riverProt = null;
+    _riverProt = null; _riverProtCell = null;
     poolList.sort((p, q) => p - q);
     riverNet = { chains: rps, byChunk, pools: new Set(poolList) };
 }
@@ -5227,15 +5485,28 @@ function invalidateRiverTopology() {
     terrainViewKey = ''; terrainSelKey = ''; tileViewDirty = true; terrainEpoch++;
 }
 function invalidateAllTerrain() { invalidateRiverTopology(); }
-// v1.0.76：解鎖格 (x,y) 會改變「受保護土地」→ 附近大河的寬度要重算。只有 RIV_PROT_RANGE 格內有河才動作：河網作廢（下次建塊惰性重建），並丟掉受影響範圍的分塊（寬度變化只在該格附近，其餘分塊的 Rope 幾何不變）
+// v1.0.76：解鎖格 (x,y) 會改變「受保護土地」→ 附近大河要重算。只有 RIV_PROT_RANGE 格內有河才動作：河網作廢（下次建塊惰性重建）。
+// v1.0.78：保護只改變「附近」的河帶平移 / 上限，但上限會沿鏈往上游傳（單調約束）→ 凡有任何點落在範圍內的鏈，其所有分塊（河帶片段 / 出水段）都要丟掉重建；其餘分塊的 Rope 幾何不變。
 function invalidateRiverNear(x, y) {
     if (!riverNet) return;
     const R = RIV_PROT_RANGE; let near = false;
     for (let yy = Math.max(0, y - R); yy <= Math.min(gridSize - 1, y + R) && !near; yy++) for (let xx = Math.max(0, x - R); xx <= Math.min(gridSize - 1, x + R); xx++) { let st = mapData[yy][xx].status; if (st === -3 || st === -4) { near = true; break; } }
     if (!near) return;
+    const hit = new Set(), keys = new Set();
+    for (let c = 0; c < riverNet.chains.length; c++) {
+        let rp = riverNet.chains[c];
+        for (let i = 0; i < rp.x.length; i += 6) if (Math.abs(rp.x[i] - x) <= R && Math.abs(rp.y[i] - y) <= R) { hit.add(rp); break; }
+    }
+    for (const [key, b] of riverNet.byChunk) {
+        let m = false;
+        for (let i = 0; i < b.pieces.length && !m; i++) if (hit.has(b.pieces[i][0])) m = true;
+        for (let i = 0; i < b.fronts.length && !m; i++) if (hit.has(b.fronts[i][2].rp)) m = true;
+        if (m) keys.add(key);
+    }
     riverNet = null;
-    for (let cy = Math.max(0, ((y - R - 2) / TCHUNK) | 0); cy <= Math.min(((gridSize - 1) / TCHUNK) | 0, ((y + R + 2) / TCHUNK) | 0); cy++) for (let cx = Math.max(0, ((x - R - 2) / TCHUNK) | 0); cx <= Math.min(((gridSize - 1) / TCHUNK) | 0, ((x + R + 2) / TCHUNK) | 0); cx++) {
-        let key = cy * 1000 + cx, ch = terrainChunks.get(key);
+    for (let cy = Math.max(0, ((y - R - 2) / TCHUNK) | 0); cy <= Math.min(((gridSize - 1) / TCHUNK) | 0, ((y + R + 2) / TCHUNK) | 0); cy++) for (let cx = Math.max(0, ((x - R - 2) / TCHUNK) | 0); cx <= Math.min(((gridSize - 1) / TCHUNK) | 0, ((x + R + 2) / TCHUNK) | 0); cx++) keys.add(cy * 1000 + cx);
+    for (const key of keys) {
+        let ch = terrainChunks.get(key);
         if (ch) { destroyChunk(ch); terrainChunks.delete(key); let vi = terrainVisible.indexOf(ch); if (vi >= 0) terrainVisible.splice(vi, 1); }
     }
     terrainViewKey = ''; terrainSelKey = ''; tileViewDirty = true; terrainEpoch++;
