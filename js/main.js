@@ -215,6 +215,16 @@ function legacyIsBeach(x, y) {
 const MT_KEYS = ['mt_r1', 'mt_r2', 'mt_r3', 'mt_s1', 'mt_s2', 'mt_m1', 'mt_m2', 'mt_l1', 'mt_l2'];
 // 圖（2x 解析度，單位為貼圖像素）中落在格子中心 (sx, sy+16) 的像素
 const MT_VS = 1.5; // 山精靈垂直放大倍率（底部錨點不動）
+// v1.0.75：山 / 瀑布崖壁精靈整體放大（原點仍在底部錨點 → 往上、往兩側長）。
+const MT_BIG = 5, WF_BIG = 5;
+// 大山 / 大瀑布一律往「背景」方向壓低深度：原本深度 = x+y（與同對角線的建築/妖怪排序），5 倍後山底會鋪到起始區 → 山 / 瀑布一律減 BIG_DEPTH_BACK，
+// 起始區地面覆蓋層（D_START_GROUND）與起始區物件（>= 起始區最小 x+y - 0.95）永遠在其上；💰（x+y+0.6）亦然。
+// 起始區北側山脊 x+y <= 起始區最小 x+y(S0) + 6；瀑布深度再 +WF_FRONT_LIFT（高於同側山精靈）→ 最大 = S0 + 6 + 3.5 - 12 = S0 - 2.5 < D_START_GROUND = S0 - 1.5。
+const BIG_DEPTH_BACK = 12, WF_FRONT_LIFT = 3.5;
+// 精靈外框（世界像素，相對底部錨點；0.5 = 1/ART_RES）：剔除用。山最大圖 mt_l1/l2：寬 248、錨點上方 146、下方 64（貼圖像素，含餘裕）；崖壁 320x216、錨點上方 203。
+const MT_EXT = { l: Math.ceil(124 * 0.5 * MT_BIG) + 16, up: Math.ceil(146 * 0.5 * MT_VS * MT_BIG) + 16, dn: Math.ceil(64 * 0.5 * MT_VS * MT_BIG) + 16 };
+const WF_EXT = { l: Math.ceil(160 * WF_BIG) + 16, up: Math.ceil(203 / 216 * 108 * WF_BIG) + 16, dn: Math.ceil(5 / 216 * 108 * WF_BIG) + 24 };
+const MT_SCAN_FWD = 5 + 4 * MT_BIG, MT_SCAN_BACK = 2 + 3 * MT_BIG; // 山 / 崖壁掃描範圍（格）：往螢幕下方（山底在視野外、山身在視野內）與上方各多掃幾格
 const MT_ANCHOR = [[101,32],[92,41],[106,60],[88,84],[83,86],[110,47],[106,105],[124,144],[120,146]];
 let mtVar = new Int8Array(0); // 每格山圖樣索引；-1 = 只有岩石地面（或非山）
 let terrainSN = 0;
@@ -2802,7 +2812,7 @@ function create() {
     // 框 = 寬 FRAME_W、高 FRAME_H（世界像素，相對中心格頂點：上到山脊頂 -440、下到起始區南尖端外 +250）；HUD 約佔上下各 90px，所以高度扣 180。
     // 結果：390x844 手機 zoom ≈ 0.62（受寬度限制）、1280x720 桌機 zoom ≈ 0.78（受高度限制）；下限 0.5。
     function frameStartView() {
-        const FRAME_W = 2 * (2 * START_HALF * halfWidth + halfWidth + 28), FRAME_TOP = -440, FRAME_BOT = 250;
+        const FRAME_W = 2 * (2 * START_HALF * halfWidth + halfWidth + 28), FRAME_TOP = -820, FRAME_BOT = 250;
         let cam = selfRef.cameras.main, W = cam.width, H = cam.height;
         let z = Math.max(0.5, Math.min(1.5, W / FRAME_W, Math.max(200, H - 180) / (FRAME_BOT - FRAME_TOP)));
         cam.setZoom(z);
@@ -2909,8 +2919,8 @@ function create() {
     let oceanBg = this.add.rectangle(worldCx, worldCy, 80000, 60000, paintedOcean ? 0x1c687c : 0x0652dd, 1).setDepth(-10).setOrigin(0.5, 0.5);
 
     if (terrainSeamless) {
-        for(let i=0; i<2000; i++) mtPool.push(this.add.image(0,0,'px_mt_r1').setScale(ART_S).setVisible(false));
-        for(let i=0; i<100; i++) cascadePool.push(this.add.image(0,0,'px_wf_cliff').setScale(ART_S).setVisible(false).setOrigin(0.5, WF_CLIFF_OY));
+        for(let i=0; i<2000; i++) mtPool.push(this.add.image(0,0,'px_mt_r1').setScale(ART_S * MT_BIG, ART_S * MT_VS * MT_BIG).setVisible(false));
+        for(let i=0; i<100; i++) cascadePool.push(this.add.image(0,0,'px_wf_cliff').setScale(ART_S * WF_BIG).setVisible(false).setOrigin(0.5, WF_CLIFF_OY));
         if (hasPx(this, 'px_wave_glint')) for(let i=0; i<40; i++) glintPool.push(this.add.image(0,0,'px_wave_glint').setScale(ART_S).setVisible(false).setDepth(-4.9));
     } else {
         for(let i=0; i<3000; i++) tilePool.push(this.add.sprite(0,0,texOr(this,'px_tile_grass1','grass1')).setScale(hasPx(this,'px_tile_grass1') ? ART_S : 1).setVisible(false).setOrigin(0.5, 0));
@@ -4604,6 +4614,8 @@ const _tDl = new Array(40);
 // 深度層（同深度時顯示清單插入順序決定誰在上，跨分塊邊界會因建塊順序不同而不同 → 每層明確分開）：
 //   地面（雙格）-5 + 分塊偏移/2 | 岩石 + 水池 -4.99 + 分塊偏移/2（永遠在所有地面之上）| 霧 -4 以外： Rope 河帶 -4.975 + 分塊偏移 | 岸石 -4.96 + 依實際螢幕 y 的偏移（< 0.009）| 物件：山 x+y、瀑布前景河帶/泡沫/瀑布 x+y-1+0.02（D_FALL，只高於來源山 x+y-1、低於 x+y-1+0.05 以上的建築/裝飾/水池/妖怪）
 // 分塊偏移 = (cx+cy)*1e-4 + cx*1e-7（< 0.011）：相鄰分塊的圖層重疊時固定由「較靠近螢幕下方」的分塊在上，與建塊順序無關（地面/岩石圖集邊緣刻意重疊，同層也要確定性）
+// v1.0.75：起始區（9x9）內部的地面再畫一份到 D_START_GROUND（= 起始區最小 x+y - 1.5）：高於「大山 / 崖壁」（最大 S0-2.5），低於起始區所有物件（>= S0-0.95）→ 5 倍大的山底鋪到起始區時也不會蓋住草地
+const D_START_GROUND = 2 * centerGrid - 2 * START_HALF - 1.5;
 const D_GROUND = -5, D_ROCK = -4.99, D_ROPE = -4.975, D_STONE = -4.96, D_FALL = -1 + 0.02;
 function chunkOrder(cx, cy) { return (cx + cy) * 1e-4 + cx * 1e-7; }
 function chunkDepth(base, cx, cy) { return base + chunkOrder(cx, cy); }
@@ -4613,7 +4625,7 @@ function buildTerrainChunk(cx, cy) { // 例外安全：已建立的顯示物件�
     try { return buildTerrainChunkInner(cx, cy, made); } catch (e) { for (let i = made.length - 1; i >= 0; i--) { try { made[i].destroy(); } catch (e2) { /* ignore */ } } throw e; }
 }
 function buildTerrainChunkInner(cx, cy, made) {
-    let bl = null, ct = null, rbl = null, rct = null, fg = null; // 沒有任何 bob（純深海）的分塊不配置 Blitter
+    let bl = null, ct = null, rbl = null, rct = null, fg = null, sbl = null, sct = null; // 沒有任何 bob（純深海）的分塊不配置 Blitter
     let glint = []; // 海面反光候選格（建塊時算好，免得每次平移重掃）
     let x0 = cx * TCHUNK, y0 = cy * TCHUNK, x1 = Math.min(gridSize, x0 + TCHUNK), y1 = Math.min(gridSize, y0 + TCHUNK);
     // 圖集為 2x 解析度；Phaser 的 Blitter 渲染器忽略自身縮放，故把 Blitter 放進縮放後的 Container（WebGL 以 parentMatrix 套用）；bob 座標需乘 ART_RES
@@ -4621,6 +4633,11 @@ function buildTerrainChunkInner(cx, cy, made) {
     const put = (f, wx, wy, tint) => { // 地面層：縮放後幀左上角落在世界 (wx, wy)
         if (!bl) { bl = selfRef.add.blitter(0, 0, 'px_terrain'); ct = selfRef.add.container(0, 0, [bl]).setScale(ART_S).setDepth(D_GROUND + chunkOrder(cx, cy) * 0.5); made.push(ct); }
         let bob = bl.create(wx * ART_RES, wy * ART_RES, f);
+        if (tint >= 0 && isTintedFrame(f) && bob.setTint) bob.setTint(tint);
+    };
+    const putStart = (f, wx, wy, tint) => { // 起始區覆蓋層（見 D_START_GROUND）
+        if (!sbl) { sbl = selfRef.add.blitter(0, 0, 'px_terrain'); sct = selfRef.add.container(0, 0, [sbl]).setScale(ART_S).setDepth(D_START_GROUND + chunkOrder(cx, cy) * 0.5); made.push(sct); }
+        let bob = sbl.create(wx * ART_RES, wy * ART_RES, f);
         if (tint >= 0 && isTintedFrame(f) && bob.setTint) bob.setTint(tint);
     };
     const putRock = (f, wx, wy, tint) => { // 岩石層（獨立深度）
@@ -4638,6 +4655,7 @@ function buildTerrainChunkInner(cx, cy, made) {
             for (let i = 0; i < n; i++) {
                 if (tint < 0 && isTintedFrame(_tDl[i])) tint = grassTint(x + 0.5, y + 0.5); // 草層取格中心色調
                 put(_tDl[i], wx, wy, tint);
+                if (x > centerGrid - START_HALF && x <= centerGrid + START_HALF && y > centerGrid - START_HALF && y <= centerGrid + START_HALF) putStart(_tDl[i], wx, wy, tint); // 雙格 (x,y) 的 4 個格全在起始區內
             }
         }
     }
@@ -4661,7 +4679,7 @@ function buildTerrainChunkInner(cx, cy, made) {
     if (rb) {
         for (let i = 0; i < rb.pieces.length; i++) { let r = makeRopePiece(rb.pieces[i][0], rb.pieces[i][1], rb.pieces[i][2], chunkDepth(D_ROPE, cx, cy)); ropes.push(r); made.push(r); }
         for (let i = 0; i < rb.fronts.length; i++) { // Rope 沒有 setTint：以頂點色表示未解鎖灰色調（與山精靈相同）
-            let f = rb.fronts[i], r = makeRopePiece(f[2], 0, f[2].x.length - 1, f[0] + f[1] + D_FALL - 0.01, mapData[f[1]][f[0]].unlocked ? undefined : 0x8c8c8c);
+            let f = rb.fronts[i], r = makeRopePiece(f[2], 0, f[2].x.length - 1, f[0] + f[1] + D_FALL - 0.01 - BIG_DEPTH_BACK, mapData[f[1]][f[0]].unlocked ? undefined : 0x8c8c8c);
             ropes.push(r); made.push(r);
         }
         for (let i = 0; i < rb.decals.length; i++) {
@@ -4673,15 +4691,15 @@ function buildTerrainChunkInner(cx, cy, made) {
         sc = []; // 岸石：每顆一個 image，深度依實際螢幕 y（stoneDepth），跨分塊邊界也由下方者在上
         for (let i = 0; i < decals.length; i++) { let im = selfRef.add.image(decals[i][2], decals[i][3], 'px_terrain', decals[i][1]).setOrigin(0, 0).setScale(ART_S).setDepth(stoneDepth(decals[i][0])); sc.push(im); made.push(im); }
     }
-    return { bl: ct, rl: rct, fg, glint, ropes, sc, vis: false }; // bl / rl 欄位存放包住 Blitter 的 Container
+    return { bl: ct, rl: rct, sl: sct, fg, glint, ropes, sc, vis: false }; // bl / rl 欄位存放包住 Blitter 的 Container
 }
 // 讓包含 (x,y) 及其 8 鄰格的地面分塊失效，下一幀重建（雙格 (x-1..x, y-1..y) 的擁有者分塊必在其中；河流網絡只在載入/覆寫時重算）
 function destroyChunk(ch) {
-    if (ch.bl) ch.bl.destroy(); if (ch.rl) ch.rl.destroy(); if (ch.fg) ch.fg.destroy(); if (ch.sc) for (let i = 0; i < ch.sc.length; i++) ch.sc[i].destroy();
+    if (ch.bl) ch.bl.destroy(); if (ch.rl) ch.rl.destroy(); if (ch.sl) ch.sl.destroy(); if (ch.fg) ch.fg.destroy(); if (ch.sc) for (let i = 0; i < ch.sc.length; i++) ch.sc[i].destroy();
     if (ch.ropes) for (let i = 0; i < ch.ropes.length; i++) ch.ropes[i].destroy();
 }
 function setChunkVisible(ch, v) {
-    ch.vis = v; if (ch.bl) ch.bl.setVisible(v); if (ch.rl) ch.rl.setVisible(v); if (ch.fg) ch.fg.setVisible(v); if (ch.sc) for (let i = 0; i < ch.sc.length; i++) ch.sc[i].setVisible(v);
+    ch.vis = v; if (ch.bl) ch.bl.setVisible(v); if (ch.rl) ch.rl.setVisible(v); if (ch.sl) ch.sl.setVisible(v); if (ch.fg) ch.fg.setVisible(v); if (ch.sc) for (let i = 0; i < ch.sc.length; i++) ch.sc[i].setVisible(v);
     if (ch.ropes) for (let i = 0; i < ch.ropes.length; i++) ch.ropes[i].setVisible(v);
 }
 // 河流拓撲失效：只要「河（-3/-4）、山（-2）、海（-7/-8）」任一格的狀態可能改變（含載入覆寫、重新生成、fixOrphanWaterfalls 改格），就必須呼叫本函式：
@@ -4807,6 +4825,10 @@ const _vq = { x: NaN, y: NaN, w: -1, h: -1, e: -1 };
 function tileInView(vr, sx, sy, up, hw) {
     return !(sx + hw < vr.x || sx - hw > vr.x + vr.w || sy + 32 < vr.y || sy - up > vr.y + vr.h);
 }
+// 精靈外框（以底部錨點 (px,py) 為基準：左右各 hw、上 up、下 dn）是否與視野矩形 vr 相交（大山 / 崖壁專用）
+function spriteInView(vr, px, py, hw, up, dn) {
+    return !(px + hw < vr.x || px - hw > vr.x + vr.w || py + dn < vr.y || py - up > vr.y + vr.h);
+}
 // 從池取一個精靈（取出後由呼叫端 push 到 active）；池空時以 factory 擴充，active+池總數達 cap 才放棄
 function takePooled(pool, active, factory, cap) {
     if (pool.length === 0) {
@@ -4897,8 +4919,8 @@ function update(time) {
 
     let vr = { x: cX, y: cY, w: cW, h: cH };
     let mk = {
-        mt: () => selfRef.add.image(0, 0, 'px_mt_r1').setScale(ART_S).setVisible(false),
-        cascade: () => selfRef.add.image(0, 0, 'px_wf_cliff').setScale(ART_S).setVisible(false).setOrigin(0.5, WF_CLIFF_OY),
+        mt: () => selfRef.add.image(0, 0, 'px_mt_r1').setScale(ART_S * MT_BIG, ART_S * MT_VS * MT_BIG).setVisible(false),
+        cascade: () => selfRef.add.image(0, 0, 'px_wf_cliff').setScale(ART_S * WF_BIG).setVisible(false).setOrigin(0.5, WF_CLIFF_OY),
         spring: () => selfRef.add.image(0, 0, 'px_terrain', F_SPRING).setScale(ART_S).setVisible(false).setOrigin(0, 0),
         tile: () => selfRef.add.sprite(0, 0, texOr(selfRef, 'px_tile_grass1', 'grass1')).setScale(hasPx(selfRef, 'px_tile_grass1') ? ART_S : 1).setVisible(false).setOrigin(0.5, 0),
         fog: () => selfRef.add.sprite(0, 0, 'fog').setVisible(false).setOrigin(0.5, 0.5),
@@ -4907,32 +4929,35 @@ function update(time) {
     };
 
     if (terrainSeamless) {
-        // 山的圖高，格子剛好在畫面下緣外也要畫：下緣多掃 5 格
-        let mtMaxGx = Math.min(gridSize - 1, maxGx + 5), mtMaxGy = Math.min(gridSize - 1, maxGy + 8);
-        for (let y = minGy; y <= mtMaxGy; y++) {
-            for (let x = minGx; x <= mtMaxGx; x++) {
+        // v1.0.75：山 / 崖壁放大 5 倍（高約 540px）：山底在視野下緣外、山身仍在視野內 → 往螢幕下方多掃 MT_SCAN_FWD 格；山底在視野上緣外但山腳往下伸 → 上方多掃 MT_SCAN_BACK 格
+        let mtMaxGx = Math.min(gridSize - 1, maxGx + MT_SCAN_FWD), mtMaxGy = Math.min(gridSize - 1, maxGy + MT_SCAN_FWD);
+        let mtMinGx = Math.max(0, minGx - MT_SCAN_BACK), mtMinGy = Math.max(0, minGy - MT_SCAN_BACK);
+        for (let y = mtMinGy; y <= mtMaxGy; y++) {
+            for (let x = mtMinGx; x <= mtMaxGx; x++) {
                 let st = mapData[y][x].status;
                 if (st === -2) {
                     let v = mtVar[y * gridSize + x];
                     if (v < 0) continue;
                     let sx = offsetX + (x - y) * halfWidth, sy = offsetY + (x + y) * halfHeight;
-                    if (!tileInView(vr, sx, sy + 16, 120, 64 + 100)) continue;
+                    let mpx = sx + mountainJitterX(x, y), mpy = sy + 16 + mountainJitterY(x, y);
+                    if (!spriteInView(vr, mpx, mpy, MT_EXT.l, MT_EXT.up, MT_EXT.dn)) continue;
                     let m = takePooled(mtPool, activeMt, mk.mt, POOL_CAP.mt); if (!m) continue;
                     activeMt.push(m);
                     if (mapData[y][x].unlocked) m.clearTint(); else m.setTint(0x8c8c8c);
                     m.setTexture('px_' + MT_KEYS[v]).setOrigin(MT_ANCHOR[v][0] / m.width, MT_ANCHOR[v][1] / m.height)
-                     .setCrop().setPosition(sx + mountainJitterX(x, y), sy + 16 + mountainJitterY(x, y)).setScale(ART_S, ART_S * MT_VS).setDepth(x + y).setVisible(true); // setCrop()：清掉池中精靈曾當瀑布崖壁時的裁切
+                     .setCrop().setPosition(mpx, mpy).setScale(ART_S * MT_BIG, ART_S * MT_VS * MT_BIG).setDepth(x + y - BIG_DEPTH_BACK).setVisible(true); // setCrop()：清掉池中精靈曾當瀑布崖壁時的裁切
                 } else if (st === -4) {
                     let sx = offsetX + (x - y) * halfWidth, sy = offsetY + (x + y) * halfHeight;
                     let ne = y > 0 && mapData[y - 1][x].status === -2, nw = x > 0 && mapData[y][x - 1].status === -2;
-                    if ((ne || nw) && tileInView(vr, sx, sy + 14, 140, 90)) { // 崖壁高約 110、寬約 106：剔除邊界放寬
+                    let fx = sx + (ne ? 1 : -1) * FALL_FOOT * halfWidth, fy = sy + halfHeight - FALL_FOOT * halfHeight;
+                    if ((ne || nw) && spriteInView(vr, fx, fy, WF_EXT.l, WF_EXT.up, WF_EXT.dn)) { // v1.0.75：崖壁放大 5 倍（約 800x540）：以實際精靈外框剔除
                         let c = takePooled(cascadePool, activeCascades, mk.cascade, POOL_CAP.cascade); if (!c) continue;
                         activeCascades.push(c);
                         // v1.0.60：整片瀑布崖壁精靈（wf_cliff：森林山體 + 垂直岩壁 + 瀑布 + 潭）取代舊的小瀑布/裁切山壁/泡沫。
                         // 潭中心錨在落水點（河軸線上、距格中心 FALL_FOOT 格），緊接河頭；來源山格的山精靈已在 assignMountainSprites 移除，兩側空山格補山。
                         // 深度 x+y+D_FALL：高於來源/兩側山精靈（x+y-1），低於同對角線上的建築/妖怪。
-                        let fx = sx + (ne ? 1 : -1) * FALL_FOOT * halfWidth, fy = sy + halfHeight - FALL_FOOT * halfHeight;
-                        c.setTexture('px_wf_cliff').setOrigin(0.5, WF_CLIFF_OY).setFlipX(!ne).setPosition(fx, fy).setScale(ART_S).setDepth(x + y + D_FALL).setVisible(true);
+                        // v1.0.75 深度：x+y-BIG_DEPTH_BACK+WF_FRONT_LIFT —— 高於同側（同對角線與前後 3 條對角線內）的大山精靈（否則側鄰山 x+y 會蓋住崖壁/瀑布面），仍低於起始區地面覆蓋層與所有起始區物件、💰。
+                        c.setTexture('px_wf_cliff').setOrigin(0.5, WF_CLIFF_OY).setFlipX(!ne).setPosition(fx, fy).setScale(ART_S * WF_BIG).setDepth(x + y - BIG_DEPTH_BACK + WF_FRONT_LIFT).setVisible(true);
                         if (mapData[y][x].unlocked) c.clearTint(); else c.setTint(0x8c8c8c);
                     }
                 }
@@ -4947,7 +4972,7 @@ function update(time) {
             // Far ocean tiles are covered by the background rect — skip to save pool sprites
             if (tile.status === -7) continue;
             let sx = offsetX + (x - y) * halfWidth; let sy = offsetY + (x + y) * halfHeight;
-            if (!tileInView(vr, sx, sy, tile.status === -2 ? 100 : 40, 32)) continue; // 先剔除再取池，視野外的格子不佔精靈
+            if (!tileInView(vr, sx, sy, tile.status === -2 ? 100 * MT_BIG : 40, tile.status === -2 ? 32 * MT_BIG : 32)) continue; // 先剔除再取池，視野外的格子不佔精靈
 
             if(!terrainSeamless && tile.status !== -5) { // 村莊格在深海上：逐格路徑不畫草地（村莊標記於下方另畫）
                 let spr = takePooled(tilePool, activeTiles, mk.tile, POOL_CAP.tile);
@@ -4965,6 +4990,7 @@ function update(time) {
                     else if (tile.status === -4) spr.setTexture(texOr(selfRef,'px_tile_waterfall','waterfall')).setOrigin(0.5, 0);
                     else spr.setTexture((x+y)%2===0 ? texOr(selfRef,'px_tile_grass1','grass1') : texOr(selfRef,'px_tile_grass2','grass2')).setOrigin(0.5, 0);
                     spr.setScale(spr.texture.key.indexOf('px_') === 0 ? ART_S : 1); // 只有 px 貼圖是 2x；程序貼圖維持原尺寸
+                    if (tile.status === -2 && spr.texture.key === 'px_tile_mountain') spr.setScale(ART_S * MT_BIG).setDepth(x + y - BIG_DEPTH_BACK); // v1.0.75：退路山也放大 5 倍（底部錨點不動）並壓到背景
                 }
             }
 
@@ -4983,7 +5009,7 @@ function update(time) {
                 if (fog) { fog.setPosition(sx, sy + halfHeight).setDepth(x+y+0.5).setVisible(true); activeFogs.push(fog); }
                 if (tile.isAdj) {
                     let sign = takePooled(signPool, activeSigns, mk.sign, POOL_CAP.sign);
-                    if (sign) { sign.setPosition(sx, sy-10).setDepth(x+y+0.6).setVisible(true); activeSigns.push(sign); }
+                    if (sign) { sign.setPosition(sx, sy-10).setDepth(x+y+0.6) /* v1.0.75：大山/崖壁已壓到 x+y-12（+3.5）以下，💰 一定在山之上 */.setVisible(true); activeSigns.push(sign); }
                 }
             }
         }
