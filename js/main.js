@@ -199,6 +199,114 @@ function carveRivers(sN, seed) {
     });
 }
 
+// v1.0.77：河流不得「憑空出現 / 憑空消失」。walkRiver 在強制瀑布河（allowDead）走進死路時只留下半條河 → 這裡對每個「河格終點既不是瀑布、也不碰海」的死端，
+// 以 Dijkstra（草/沙成本 1、山成本 3 = 山谷峽谷；加雜訊讓路徑蜿蜒）延伸 1 格寬的河到最近的海 / 另一個連通塊的河格。**只新增河格、絕不更動既有河格**（舊存檔由 mapSeed 重生地形，路徑不能變），
+// 且不進入任何起始區（inIslandStart(..,1)）。每條延伸記在 riverExt（含被蓋掉的原狀態），載入存檔時若延伸碰到已解鎖土地 / 覆寫 / 池，整條延伸還原（dropRiverExtensions）。
+const NB4 = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // 4 鄰（與 T_EDGE 同序；本區塊自成一體，測試只切地形段時不依賴後面的 const）
+let riverExt = []; // [{ tiles: [[x, y, 原 status], ...] }]
+const RIVER_EXT_MAX = 2.4e6; // Dijkstra 展開上限（節點）
+function riverTileDeg(x, y) { let n = 0; for (let i = 0; i < 4; i++) { let nx = x + NB4[i][0], ny = y + NB4[i][1]; if (nx >= 0 && ny >= 0 && nx < gridSize && ny < gridSize) { let s = mapData[ny][nx].status; if (s === -3 || s === -4) n++; } } return n; }
+function isDeadRiverEnd(x, y) { // 河格度數 <= 1，不是掛在山邊的瀑布，也不碰海
+    let st = mapData[y][x].status; if (st !== -3 && st !== -4) return false;
+    if (riverTileDeg(x, y) > 1) return false;
+    if (st === -4 && ((y > 0 && mapData[y - 1][x].status === -2) || (x > 0 && mapData[y][x - 1].status === -2))) return false;
+    for (let i = 0; i < 4; i++) { let nx = x + NB4[i][0], ny = y + NB4[i][1]; if (nx < 0 || ny < 0 || nx >= gridSize || ny >= gridSize) return false; let s = mapData[ny][nx].status; if (s === -7 || s === -8) return false; }
+    return true;
+}
+function extendDeadRivers(sN) {
+    riverExt = [];
+    const G = gridSize, comp = new Int32Array(G * G); let nc = 0; const dead = [];
+    for (let y = 1; y < G - 1; y++) for (let x = 1; x < G - 1; x++) {
+        let st = mapData[y][x].status; if ((st !== -3 && st !== -4) || comp[y * G + x]) continue;
+        nc++; let stack = [y * G + x]; comp[y * G + x] = nc;
+        while (stack.length) {
+            let q = stack.pop(), qx = q % G, qy = (q / G) | 0;
+            if (isDeadRiverEnd(qx, qy)) dead.push([qx, qy]);
+            for (let i = 0; i < 4; i++) { let nx = qx + NB4[i][0], ny = qy + NB4[i][1], t = ny * G + nx, s = mapData[ny][nx].status; if ((s === -3 || s === -4) && !comp[t]) { comp[t] = nc; stack.push(t); } }
+        }
+    }
+    const dist = new Float64Array(G * G), par = new Int32Array(G * G), mark = new Int32Array(G * G); let stamp = 0;
+    const heap = []; // [cost, idx] 二元堆
+    const hpush = (c, k) => { let i = heap.length; heap.push([c, k]); while (i > 0) { let p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; let t = heap[p]; heap[p] = heap[i]; heap[i] = t; i = p; } };
+    const hpop = () => { let top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0, n = heap.length; for (;;) { let l = 2 * i + 1, r = l + 1, m = i; if (l < n && heap[l][0] < heap[m][0]) m = l; if (r < n && heap[r][0] < heap[m][0]) m = r; if (m === i) break; let t = heap[m]; heap[m] = heap[i]; heap[i] = t; i = m; } } return top; };
+    const compTiles = new Map(); for (let y = 1; y < G - 1; y++) for (let x = 1; x < G - 1; x++) { let c = comp[y * G + x]; if (c) { let a = compTiles.get(c); if (!a) compTiles.set(c, a = []); a.push(y * G + x); } }
+    const tryExtend = (ex, ey) => {
+        let myC = comp[ey * G + ex];
+        stamp++; heap.length = 0;
+        const s0 = ey * G + ex; dist[s0] = 0; par[s0] = -1; mark[s0] = stamp; hpush(0, s0);
+        let goal = -1, goalC = 0, expanded = 0;
+        while (heap.length && goal < 0 && expanded < RIVER_EXT_MAX) {
+            let top = hpop(), c = top[0], k = top[1]; if (c > dist[k] + 1e-6) continue;
+            expanded++; let x = k % G, y = (k / G) | 0;
+            if (k !== s0) { // 終點判定：本格（非起點）緊鄰海 → 河口；緊鄰另一連通塊的河格（非瀑布）→ 匯流
+                let end = false;
+                for (let i = 0; i < 4 && !end; i++) {
+                    let nx = x + NB4[i][0], ny = y + NB4[i][1], s = mapData[ny][nx].status;
+                    if (s === -7 || s === -8) { end = true; goalC = 0; }
+                    else if ((s === -3) && comp[ny * G + nx] !== myC && comp[ny * G + nx] > 0) { end = true; goalC = comp[ny * G + nx]; }
+                }
+                if (end) { goal = k; break; }
+            }
+            for (let i = 0; i < 4; i++) {
+                let nx = x + NB4[i][0], ny = y + NB4[i][1]; if (nx < 2 || ny < 2 || nx >= G - 2 || ny >= G - 2) continue;
+                let t = ny * G + nx, tile = mapData[ny][nx], s = tile.status;
+                if (s !== 0 && s !== -6 && s !== -2) continue;
+                if (tile.unlocked || inIslandStart(nx, ny, 1)) continue;
+                let touch = false; // 中途格不得緊貼任何河格（保持 1 格寬、不誤接）：僅允許緊貼上一格（k）；終點格（緊鄰他河）例外，於上面判定
+                for (let j = 0; j < 4; j++) { let ax = nx + NB4[j][0], ay = ny + NB4[j][1]; if ((ax !== x || ay !== y)) { let as = mapData[ay][ax].status; if (as === -3 || as === -4) { if (!(as === -3 && comp[ay * G + ax] !== myC && comp[ay * G + ax] > 0)) { touch = true; break; } } } }
+                if (touch) continue;
+                let nc2 = c + (s === -2 ? 3 : 1) * (1 + hash2(nx, ny, sN + 1401) * 0.8);
+                if (mark[t] !== stamp || nc2 < dist[t]) { mark[t] = stamp; dist[t] = nc2; par[t] = k; hpush(nc2, t); }
+            }
+        }
+        if (goal < 0) return false;
+        let tiles = [], ext = [], k = goal;
+        while (k !== s0) { tiles.push(k); k = par[k]; }
+        tiles.reverse();
+        // 自我接觸檢查（保持 1 格寬）：路徑上非相鄰步的格不得 4 鄰相接
+        let pos = new Map(), ok = true; tiles.forEach((t, i) => pos.set(t, i));
+        for (let i = 0; i < tiles.length && ok; i++) { let x = tiles[i] % G, y = (tiles[i] / G) | 0; for (let j = 0; j < 4; j++) { let q = pos.get((y + NB4[j][1]) * G + x + NB4[j][0]); if (q !== undefined && Math.abs(q - i) > 1) { ok = false; break; } } }
+        if (!ok) return false;
+        for (let i = 0; i < tiles.length; i++) { let x = tiles[i] % G, y = (tiles[i] / G) | 0; ext.push([x, y, mapData[y][x].status]); mapData[y][x].status = -3; comp[tiles[i]] = myC; }
+        riverExt.push({ tiles: ext });
+        if (goalC) { let a = compTiles.get(goalC), b = compTiles.get(myC); if (a && b && a !== b) { for (let i = 0; i < b.length; i++) { comp[b[i]] = goalC; a.push(b[i]); } for (let i = 0; i < tiles.length; i++) { comp[tiles[i]] = goalC; a.push(tiles[i]); } compTiles.delete(myC); } }
+        else { let b = compTiles.get(myC); for (let i = 0; i < tiles.length; i++) b.push(tiles[i]); }
+        return true;
+    };
+    for (let di = 0; di < dead.length; di++) { if (isDeadRiverEnd(dead[di][0], dead[di][1])) tryExtend(dead[di][0], dead[di][1]); } // 先前的延伸可能已把它接上
+    // 第二階段：沒有任何死端、也不碰海的連通塊（兩條河「迎面」相遇：例如後生成的河併入強制河的尾端）→ 從「離所有瀑布最遠」的格往海 / 他河延伸
+    const comp2 = new Int32Array(G * G); let nc2 = 0;
+    for (let y = 1; y < G - 1; y++) for (let x = 1; x < G - 1; x++) {
+        let st0 = mapData[y][x].status; if ((st0 !== -3 && st0 !== -4) || comp2[y * G + x]) continue;
+        nc2++; let stack = [y * G + x], tilesC = [], falls = [], hasSeaC = false, hasEnd = false; comp2[y * G + x] = nc2;
+        while (stack.length) {
+            let q = stack.pop(), qx = q % G, qy = (q / G) | 0; tilesC.push(q);
+            let sq = mapData[qy][qx].status;
+            if (sq === -4 && ((qy > 0 && mapData[qy - 1][qx].status === -2) || (qx > 0 && mapData[qy][qx - 1].status === -2))) falls.push(q);
+            if (isDeadRiverEnd(qx, qy)) hasEnd = true;
+            for (let i = 0; i < 4; i++) { let nx = qx + NB4[i][0], ny = qy + NB4[i][1], t = ny * G + nx, s = mapData[ny][nx].status; if (s === -7 || s === -8) hasSeaC = true; if ((s === -3 || s === -4) && !comp2[t]) { comp2[t] = nc2; stack.push(t); } }
+        }
+        if (hasSeaC || hasEnd || !falls.length) continue;
+        let dd = new Map(), fr = falls.slice(); falls.forEach(f => dd.set(f, 0)); // 多源 BFS：離瀑布的距離
+        for (let h = 0; h < fr.length; h++) { let q = fr[h], qx = q % G, qy = (q / G) | 0; for (let i = 0; i < 4; i++) { let t = (qy + NB4[i][1]) * G + qx + NB4[i][0], s = mapData[(t / G) | 0][t % G].status; if ((s === -3 || s === -4) && !dd.has(t)) { dd.set(t, dd.get(q) + 1); fr.push(t); } } }
+        let order = tilesC.filter(t => dd.has(t) && mapData[(t / G) | 0][t % G].status === -3).sort((p, q) => dd.get(q) - dd.get(p) || p - q);
+        for (let i = 0; i < order.length && i < 12; i++) { let t = order[i]; if (tryExtend(t % G, (t / G) | 0)) break; }
+    }
+}
+// 載入存檔：延伸若碰到已解鎖土地 / 池 / 裝飾，整條還原成原地形（只還原仍是河的格；已被覆寫成草地的格不動）。回傳是否有還原
+function dropRiverExtensions(occupied) { // occupied: (x, y) => bool
+    let changed = false;
+    for (let e = riverExt.length - 1; e >= 0; e--) {
+        let t = riverExt[e].tiles, bad = false;
+        for (let i = 0; i < t.length && !bad; i++) { let s = mapData[t[i][1]][t[i][0]].status; if (s !== -3 && s !== -4) bad = true; else if (mapData[t[i][1]][t[i][0]].unlocked || occupied(t[i][0], t[i][1])) bad = true; }
+        if (!bad) continue;
+        for (let i = 0; i < t.length; i++) { let c = mapData[t[i][1]][t[i][0]]; if (c.status === -3) c.status = t[i][2]; }
+        riverExt.splice(e, 1); changed = true;
+    }
+    if (changed) invalidateRiverTopology();
+    return changed;
+}
+
 // 舊版（v1.0.50 以前）沙灘規則：dist > effR - 8 為沙灘。舊存檔遷移時，用來判斷「舊地形上這格其實是草地」
 function legacyIsBeach(x, y) {
     let res = true;
@@ -291,6 +399,14 @@ function assignMountainSprites() {
             if (mapData[ny][nx].status === -2 && mtVar[ny * gridSize + nx] < 0) mtVar[ny * gridSize + nx] = 5 + (hash2(nx, ny, sN + 909) < 0.5 ? 0 : 1);
         }
     }
+    // v1.0.77：瀑布「前方」（螢幕下方、深度較高）的 5x 山精靈會蓋住崖壁 / 落水 / 潭 → 河像從山腰憑空冒出。拿掉會蓋住潭與落水（FALL_REVEAL 取樣點）的山精靈（只剩岩石地面；格子狀態不變）。
+    // 取樣點與 work/river_source_test.js 相同（潭心、其上 60 / 140 px），這裡以「整張精靈外框」判定（測試取中間 60% 寬），所以保證不會漏。
+    for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) {
+        if (mapData[y][x].status !== -4) continue;
+        let ne = y > 0 && mapData[y - 1][x].status === -2, nw = x > 0 && mapData[y][x - 1].status === -2;
+        if (!ne && !nw) continue;
+        if (typeof revealFall === 'function') revealFall(x, y);
+    }
 }
 // ---- 地形生成（v1.0.73 起移到頂層，供遷移與測試使用）----
 // 起始區北側山脊（確定性，只由 mapSeed 決定）。螢幕座標 x=(gx-gy)*32, y=(gx+gy)*16，所以螢幕「上方」= gx+gy 變小（-x/-y 角）。
@@ -373,6 +489,7 @@ function generateNewMap() {
     lone.forEach(k => { mapData[(k / gridSize) | 0][k % gridSize].status = 0; });
 
     carveRivers(sN, mapSeed);
+    extendDeadRivers(sN); // v1.0.77
     markOceanBorders();
     fixOrphanWaterfalls();
     assignMountainSprites();
@@ -435,6 +552,24 @@ function updateAdjacency() {
 
 function mountainJitterX(x, y) { return Math.round((hash2(x, y, terrainSN + 808) - 0.5) * 10); }
 function mountainJitterY(x, y) { return Math.round((hash2(x, y, terrainSN + 809) - 0.5) * 4); }
+// v1.0.77：瀑布前方遮擋山精靈的移除（assignMountainSprites 以 typeof 守衛呼叫 → 只切地形段的舊測試不必提供 offsetX / cliffPlacement 等）
+const MT_TEX = [[202, 82], [184, 87], [212, 113], [175, 128], [166, 128], [221, 102], [212, 158], [248, 206], [239, 206]]; // 山精靈貼圖尺寸（px，與 MT_KEYS 同序）
+const FALL_REVEAL_DY = [0, -60, -140], FALL_REVEAL_RANGE = 36;
+function mtSpriteRect(mx, my, v, out) { // 山格 (mx,my) 的精靈外框（世界像素）→ out[0..3] = l, r, t, b
+    let sc = ART_S * MT_BIG, scy = ART_S * MT_VS * MT_BIG, px = offsetX + (mx - my) * halfWidth + mountainJitterX(mx, my), py = offsetY + (mx + my) * halfHeight + 16 + mountainJitterY(mx, my);
+    out[0] = px - MT_ANCHOR[v][0] * sc; out[1] = px + (MT_TEX[v][0] - MT_ANCHOR[v][0]) * sc; out[2] = py - MT_ANCHOR[v][1] * scy; out[3] = py + (MT_TEX[v][1] - MT_ANCHOR[v][1]) * scy;
+}
+const _mtR = [0, 0, 0, 0];
+function revealFall(x, y) { // 拿掉會蓋住瀑布格 (x,y) 崖壁潭 / 落水的（深度高於崖壁的）山精靈
+    let cp = cliffPlacement(x, y), R = FALL_REVEAL_RANGE;
+    for (let my = Math.max(0, y - R); my <= Math.min(gridSize - 1, y + R); my++) for (let mx = Math.max(0, x - R); mx <= Math.min(gridSize - 1, x + R); mx++) {
+        if (mapData[my][mx].status !== -2) continue;
+        let v = mtVar[my * gridSize + mx]; if (v < 0) continue;
+        if (!(mx + my - BIG_DEPTH_BACK > cp.depth + 1e-9)) continue; // 畫在崖壁後面 / 同深度以下：不遮
+        mtSpriteRect(mx, my, v, _mtR);
+        for (let q = 0; q < FALL_REVEAL_DY.length; q++) { let py = cp.fy + FALL_REVEAL_DY[q]; if (cp.fx >= _mtR[0] && cp.fx <= _mtR[1] && py >= _mtR[2] && py <= _mtR[3]) { mtVar[my * gridSize + mx] = -1; break; } }
+    }
+}
 
 // ---- 地面合成規則（圖集 terrain_atlas2.webp：frame 配置見下方 F_ROCK 旁註解）----
 const T_OCEAN = 0, T_SHALLOW = 1, T_SAND = 2, T_GRASS = 3, T_ROCK = 4;
@@ -512,11 +647,14 @@ const FALL_FOOT = 0.34;   // 瀑布落水點 / 泡沫中心：自瀑布格中心
 const FRONT_S = 4.0, FRONT_FADE = 1.2, FRONT_IN0 = 0.95, FRONT_IN1 = 1.8, FRONT_GCAP = 2.8; // v1.0.76：5x 崖壁把潭到河之間遮住 → 潭出水口（離河頭 FRONT_IN0..IN1 格淡入）起 FRONT_S 格（+淡出）再畫一份「出水」，深度在崖壁精靈之上；寬度上限 FRONT_GCAP 倍（避免水蓋到鄰近山腳）
 const FRONT_MAX = 40, FRONT_OCC_K = 9, FRONT_OCC_A = 4, FRONT_CLEAR = 5.0; // v1.0.76：出水段長度 = 沿河直到「前方（螢幕下方）不再有大山遮住」連續 FRONT_CLEAR 格（最短 FRONT_S、最長 FRONT_MAX）；深度抬到遮擋它的山之上；寬度上限在 5..14 格內由 FRONT_GCAP 漸放寬到 FRONT_GCAP+1.8
 function frontGCap(d) { return FRONT_GCAP + 1.7 * sm01(4, 12, d); }
+// v1.0.77：出水段寬度 = 主河帶寬度 * gc。近瀑布處限制在 frontGCap 倍（避免水蓋到山腳）；越接近出水段尾端（SEND → END，同時淡出）越回到完整寬度（gc → 1），
+// 於是出水段淡掉的地方，下方的主河帶與它等寬 → 沒有「突然變寬 / 變窄」的寬度階。
+function frontBlend(d, g, SEND, END) { let c = Math.min(1, frontGCap(d) / g); return c + (1 - c) * sm01(SEND - FRONT_FADE * 0.5, END, d); }
 function mtOccludes(x, y) { // 地面點 (x,y) 的螢幕下方（x+k, y+k 一帶，k <= FRONT_OCC_K，橫向 ±FRONT_OCC_A）是否有山格：5x 山精靈可能蓋住這一點
     let tx = Math.floor(x + 0.5), ty = Math.floor(y + 0.5), G = gridSize;
     for (let k = 0; k <= FRONT_OCC_K; k++) for (let a = -FRONT_OCC_A; a <= FRONT_OCC_A; a++) {
         let mx = tx + k + a, my = ty + k - a;
-        if (mx >= 0 && my >= 0 && mx < G && my < G && mapData[my][mx].status === -2) return true;
+        if (mx >= 0 && my >= 0 && mx < G && my < G && mapData[my][mx].status === -2 && mtVar[my * G + mx] >= 0) return true; // v1.0.77：沒有山精靈的山格（只剩岩石地面）不遮
     }
     return false;
 }
@@ -748,7 +886,7 @@ function ropePointData(ch, tiles) { // 每點：位置、法線、寬度倍率�
             if (kind === 'sea') { w *= 1 + 0.5 * (1 - sm01(0, 1.1, d)); alpha *= sm01(0, 0.6, d); }       // 河口：末 1 格加寬至 1.5 倍，海內 0.6 格淡出
             else if (kind === 'dead') { w *= 1 - 0.35 * (1 - sm01(0, 0.5, d)); alpha *= sm01(0, 0.4, d); } // 死路：收窄淡出
             else if (kind === 'fall') { w *= 1 + 0.15 * (1 - sm01(0, 0.6, d)); alpha *= sm01(0, 0.15, d); } // 瀑布端：起點即全寬（泡沫蓋住起點）
-            else if (kind === 'junc') alpha *= 0.3 + 0.7 * sm01(0, 0.35, d);                              // 匯流端：變淡，水池貼圖蓋住
+            // 匯流端（junc）：透明度由 matchJunctionWidths 依「端點是否落在另一條幹流河帶之內」決定（在內 → 不淡出、寬度對齊；不在內 → 1.2 格淡出），這裡不處理
         }
         wf[i] = w; al[i] = alpha;
         let c = closed ? (i === n - 1 ? 0 : (s / L) * kper) % 1 : (s / RIV_REPEAT) % 1; uu[i] = c < 0.5 ? 2 * c : 2 - 2 * c;
@@ -781,7 +919,7 @@ function frontPieces(rp) {
         let pc = { x: [], y: [], nx: [], ny: [], w: [], u: [], a: [], g: [], turb: [], s: [], k0: rp.k0, k1: rp.k1 };
         for (let q = 0; q < idx.length; q++) {
             let i = idx[q]; pc.x.push(rp.x[i]); pc.y.push(rp.y[i]); pc.nx.push(rp.nx[i]); pc.ny.push(rp.ny[i]); pc.u.push(rp.u[i]); pc.s.push(rp.s[i]);
-            let gc = Math.min(1, frontGCap(dd(i)) / rp.g[i]); pc.w.push(rp.w[i] * gc); pc.g.push(rp.g[i] * gc); pc.turb.push(rp.turb[i]);
+            let gc = frontBlend(dd(i), rp.g[i], SEND, END); pc.w.push(rp.w[i] * gc); pc.g.push(rp.g[i] * gc); pc.turb.push(rp.turb[i]);
             pc.a.push(rp.a[i] * sm01(FRONT_IN0, FRONT_IN1, dd(i)) * (1 - sm01(SEND, END, dd(i))));
         }
         let i0 = idx[idx.length - 1], i1 = end === 0 ? i0 + 1 : i0 - 1, d0 = dd(i0), d1 = i1 >= 0 && i1 < n ? dd(i1) : -1;
@@ -789,8 +927,8 @@ function frontPieces(rp) {
             let t = (END - d0) / (d1 - d0), lerp = (a, b) => a + (b - a) * t, l = Math.hypot(lerp(rp.nx[i0], rp.nx[i1]), lerp(rp.ny[i0], rp.ny[i1])) || 1, gi = lerp(rp.g[i0], rp.g[i1]);
             pc.x.push(lerp(rp.x[i0], rp.x[i1])); pc.y.push(lerp(rp.y[i0], rp.y[i1]));
             pc.nx.push(lerp(rp.nx[i0], rp.nx[i1]) / l); pc.ny.push(lerp(rp.ny[i0], rp.ny[i1]) / l);
-            pc.w.push(lerp(rp.w[i0], rp.w[i1]) * Math.min(1, frontGCap(END) / gi)); pc.u.push(lerp(rp.u[i0], rp.u[i1])); pc.a.push(0);
-            pc.g.push(Math.min(gi, frontGCap(END))); pc.turb.push(lerp(rp.turb[i0], rp.turb[i1])); pc.s.push(lerp(rp.s[i0], rp.s[i1]));
+            pc.w.push(lerp(rp.w[i0], rp.w[i1]) * frontBlend(END, gi, SEND, END)); pc.u.push(lerp(rp.u[i0], rp.u[i1])); pc.a.push(0);
+            pc.g.push(gi * frontBlend(END, gi, SEND, END)); pc.turb.push(lerp(rp.turb[i0], rp.turb[i1])); pc.s.push(lerp(rp.s[i0], rp.s[i1]));
         } else pc.a[pc.a.length - 1] = 0;
         if (pc.x.length < 2) continue;
         let e0 = end === 0 ? 0 : n - 1;
@@ -818,6 +956,38 @@ function riverStones(rp) {
 function riverChunkKey(gx, gy) { // 點所在格（格子方塊 [x-.5, x+.5)）→ 分塊鍵
     let x = Math.min(gridSize - 1, Math.max(0, Math.floor(gx + 0.5))), y = Math.min(gridSize - 1, Math.max(0, Math.floor(gy + 0.5)));
     return ((y / TCHUNK) | 0) * 1000 + ((x / TCHUNK) | 0);
+}
+// v1.0.77：支流（junc 端、落在已併過的幹流河帶內）的寬度不得超過該處幹流的寬度（幹流可能因曲率 / 受保護土地而較窄）；支流末 JUNC_MATCH_R 格內平滑收到幹流寬度 → 沒有比幹流還寬的鈍端冒出來。
+const JUNC_MATCH_R = 6, JUNC_MATCH_K = 0.9;
+function matchJunctionWidths(rps, chains) {
+    let grid = new Map(), key = (x, y) => ((x / 2) | 0) * 100000 + ((y / 2) | 0);
+    for (let ci = 0; ci < rps.length; ci++) {
+        let rp = rps[ci]; if (rp.closed) continue;
+        for (let i = 0; i < rp.x.length; i += 3) { if (rp.s[i] < 0.5 || rp.L - rp.s[i] < 0.5) continue; let k = key(rp.x[i], rp.y[i]), a = grid.get(k); if (!a) grid.set(k, a = []); a.push(ci, i); }
+    }
+    const through = new Uint8Array(rps.length * 2); // 該鏈的 junc 端是否落在別條河帶之內
+    for (let pass = 0; pass < 4; pass++) for (let ci = 0; ci < rps.length; ci++) { // 寬度只會變窄 → 數次迭代收斂（短鏈互相牽連）
+        let rp = rps[ci], n = rp.x.length, R = Math.min(JUNC_MATCH_R, 0.5 * rp.L);
+        for (let e = 0; e < 2; e++) {
+            if ((e === 0 ? rp.k0 : rp.k1) !== 'junc') continue;
+            let ie = e === 0 ? 0 : n - 1, px = rp.x[ie], py = rp.y[ie], best = 9, wT = 0;
+            for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+                let a = grid.get(key(px + dx * 2, py + dy * 2)); if (!a) continue;
+                for (let q = 0; q < a.length; q += 2) { if (a[q] === ci) continue; let o = rps[a[q]], j = a[q + 1]; if (o.a[j] < 0.9) continue; let d = Math.hypot(o.x[j] - px, o.y[j] - py); if (d < best) { best = d; wT = o.w[j]; } }
+            }
+            if (best > 0.4 || wT <= 0) continue;
+            through[ci * 2 + e] = 1;
+            let f = Math.min(1, JUNC_MATCH_K * wT / rp.w[ie]); if (f >= 1) continue;
+            for (let i = 0; i < n; i++) { let d = e === 0 ? rp.s[i] : rp.L - rp.s[i]; if (d >= R) continue; let t = f + (1 - f) * sm01(0, R, d); rp.w[i] *= t; if (rp.g) rp.g[i] *= t; }
+        }
+    }
+    for (let ci = 0; ci < rps.length; ci++) { // 沒有幹流可蓋住的 junc 端（罕見）：1.2 格內淡出（水池貼圖蓋住端點），不留半透明鈍端
+        let rp = rps[ci], n = rp.x.length;
+        for (let e = 0; e < 2; e++) {
+            if ((e === 0 ? rp.k0 : rp.k1) !== 'junc' || through[ci * 2 + e]) continue;
+            for (let i = 0; i < n; i++) { let d = e === 0 ? rp.s[i] : rp.L - rp.s[i]; if (d < 1.2) rp.a[i] *= sm01(0, 1.2, d); }
+        }
+    }
 }
 function buildRiverNet() {
     const G = gridSize, tiles = new Set(), list = [];
@@ -848,7 +1018,7 @@ function buildRiverNet() {
     // 節點 = 河流鄰格數 != 2，或有延伸臂（臂數 = 鄰格 + 延伸臂 != 2）：度數 2 的海岸格不再被主河帶「穿過」
     const isNode = (k) => nbrs(k).length !== 2 || exts(k).length > 0;
     const endKind = (nb, ex) => { let arms = nb + ex; return arms >= 3 ? 'junc' : arms <= 1 ? 'dead' : 'fuse'; };
-    const chains = [], used = new Set(), walked = new Set(), GG = G * G, poolList = [];
+    let chains = [], used = new Set(), walked = new Set(), GG = G * G, poolList = [];
     for (let li = 0; li < list.length; li++) {
         let n = list[li]; if (!isNode(n)) continue;
         walked.add(n);
@@ -865,9 +1035,40 @@ function buildRiverNet() {
                 if (kind === 'fuse') { kind = ex[0].k; pts = end === 0 ? ex[0].p.slice().reverse().concat(pts) : pts.concat(ex[0].p); } // 恰 1 河 + 1 延伸：接成同一條鏈
                 kinds[end] = kind;
             }
-            chains.push({ pts, k0: kinds[0], k1: kinds[1], id: path[0], closed: false });
+            chains.push({ pts, k0: kinds[0], k1: kinds[1], id: path[0], closed: false, n0: path[0], n1: path[path.length - 1] });
         }
     }
+    // v1.0.77：匯流點把「最共線的兩條臂」併成同一條穿過節點的河帶（支流的端點則落在這條幹流河帶之內，不再有 5x 寬的兩個鈍端在節點互相半透明重疊 → 碎片 / 斷裂感）。
+    // 節點 >= 3 臂時（4 鄰格）必有一對相反的臂，除非其中有延伸臂（瀑布 / 海，另成短鏈，不併）。被併過的節點記入 thruNodes，支流端（junc）在這些節點不淡出。
+    const thruNodes = new Set();
+    for (let pass = 0; pass < 8; pass++) {
+        let ends = new Map(), merged = false; // 節點 → [{ci, e}]
+        for (let ci = 0; ci < chains.length; ci++) {
+            let c = chains[ci]; if (c.dead || c.n0 === undefined) continue;
+            if (c.k0 === 'junc') { let a = ends.get(c.n0); if (!a) ends.set(c.n0, a = []); a.push({ ci, e: 0 }); }
+            if (c.k1 === 'junc') { let a = ends.get(c.n1); if (!a) ends.set(c.n1, a = []); a.push({ ci, e: 1 }); }
+        }
+        for (let [node, arr] of ends) {
+            if (arr.length < 3 && !(nbrs(node).length + exts(node).length >= 3)) continue;
+            const dirOf = (m) => { let c = chains[m.ci], pts = c.pts, a = m.e === 0 ? pts[0] : pts[pts.length - 1], b = m.e === 0 ? pts[1] : pts[pts.length - 2]; return [b[0] - a[0], b[1] - a[1]]; };
+            for (let i = 0; i < arr.length; i++) {
+                let mi = arr[i]; if (!mi || chains[mi.ci].dead) continue;
+                for (let j = i + 1; j < arr.length; j++) {
+                    let mj = arr[j]; if (!mj || chains[mj.ci].dead || mj.ci === mi.ci) continue;
+                    let di = dirOf(mi), dj = dirOf(mj), dot = (di[0] * dj[0] + di[1] * dj[1]) / ((Math.hypot(di[0], di[1]) * Math.hypot(dj[0], dj[1])) || 1);
+                    if (dot > -0.99) continue;
+                    let A = chains[mi.ci], B = chains[mj.ci];
+                    let pa = mi.e === 1 ? A.pts.slice() : A.pts.slice().reverse(), kA = mi.e === 1 ? A.k0 : A.k1, nA = mi.e === 1 ? A.n0 : A.n1;
+                    let pb = mj.e === 0 ? B.pts.slice() : B.pts.slice().reverse(), kB = mj.e === 0 ? B.k1 : B.k0, nB = mj.e === 0 ? B.n1 : B.n0;
+                    chains.push({ pts: pa.concat(pb.slice(1)), k0: kA, k1: kB, id: A.id, closed: false, n0: nA, n1: nB });
+                    A.dead = true; B.dead = true; thruNodes.add(node); merged = true; arr[i] = arr[j] = null; break;
+                }
+            }
+        }
+        if (!merged) break;
+        chains = chains.filter(c => !c.dead);
+    }
+    for (let ci = 0; ci < chains.length; ci++) { let c = chains[ci]; c.cov0 = c.k0 === 'junc' && thruNodes.has(c.n0); c.cov1 = c.k1 === 'junc' && thruNodes.has(c.n1); }
     for (let li = 0; li < list.length; li++) { // 孤立河流格（無河流鄰格）：沿延伸臂的短帶（兩端收口），完全沒有臂 → 水池
         let t = list[li]; if (nbrs(t).length) continue;
         let ex = exts(t), x = t % G, y = (t / G) | 0;
@@ -876,6 +1077,9 @@ function buildRiverNet() {
         if (ex[0].k === 'fall') { pts = ex[0].p.concat(pts); k0 = 'fall'; ex = ex.slice(1); }
         if (ex.length) { pts = pts.concat(ex[0].p); k1 = ex[0].k; }
         chains.push({ pts, k0, k1, id: t + 23, closed: false });
+    }
+    for (let li = 0; li < list.length; li++) { // v1.0.77：死端（只有 1 條河臂、非瀑布、不碰海）收成小池塘（水池貼圖蓋住河尾）→ 不再像憑空逐漸變尖；新生成的地圖由 extendDeadRivers 延伸到海 / 他河，只剩無路可延伸（或舊存檔還原延伸）的少數死端
+        let t = list[li]; if (nbrs(t).length === 1 && exts(t).length === 0) poolList.push(t);
     }
     for (let li = 0; li < list.length; li++) { // 閉合環：所有格度數皆為 2、從任何節點都走不到
         let t = list[li]; if (walked.has(t) || isNode(t)) continue;
@@ -899,22 +1103,28 @@ function buildRiverNet() {
     }
     for (let y = centerGrid - START_HALF + 1; y <= centerGrid + START_HALF; y++) for (let x = centerGrid - START_HALF + 1; x <= centerGrid + START_HALF; x++) _riverProt[y * G + x] = 1;
     let byChunk = new Map();
-    const bucket = (key) => { let b = byChunk.get(key); if (!b) { b = { pieces: [], decals: [], fronts: [] }; byChunk.set(key, b); } return b; };
+    const bucket = (key) => { let b = byChunk.get(key); if (!b) { b = { pieces: [], decals: [], fronts: [], bb: { x0: 1e18, x1: -1e18, y0: 1e18, y1: -1e18 } }; byChunk.set(key, b); } return b; };
+    // v1.0.77：分塊的河帶螢幕外框（頂點實際位置）：5x 河帶 / 出水段的頂點可離開所屬分塊數百 px，分塊選取要用它（見 updateTerrainChunks），否則河在分塊邊界被切掉 / 平移時突然冒出
+    const boxAdd = (b, pc, i0, i1) => { let bb = b.bb; for (let i = i0; i <= i1; i++) { let h = RIV_HQ * pc.w[i]; for (let sd = -1; sd <= 1; sd += 2) { let gx = pc.x[i] + sd * pc.nx[i] * h, gy = pc.y[i] + sd * pc.ny[i] * h, X = offsetX + (gx - gy) * halfWidth, Y = offsetY + halfHeight + (gx + gy) * halfHeight; if (X < bb.x0) bb.x0 = X; if (X > bb.x1) bb.x1 = X; if (Y < bb.y0) bb.y0 = Y; if (Y > bb.y1) bb.y1 = Y; } } };
     let rps = [];
     for (let ci = 0; ci < chains.length; ci++) {
-        let rp = ropePointData(chains[ci], tiles); rps.push(rp);
+        rps.push(ropePointData(chains[ci], tiles));
+    }
+    matchJunctionWidths(rps, chains);
+    for (let ci = 0; ci < chains.length; ci++) {
+        let rp = rps[ci];
         let n = rp.x.length, a = 0;
         while (a < n) { // 依分塊切段：[a..e] 為同塊的連續點，片段含下一塊的第一點（共用邊界點；每個線段只屬一片）
             let key = riverChunkKey(rp.x[a], rp.y[a]), e = a;
             while (e + 1 < n && riverChunkKey(rp.x[e + 1], rp.y[e + 1]) === key) e++;
             let last = Math.min(e + 1, n - 1);
-            if (last > a) bucket(key).pieces.push([rp, a, last]);
+            if (last > a) { let bk = bucket(key); bk.pieces.push([rp, a, last]); boxAdd(bk, rp, a, last); }
             a = e + 1;
         }
         let st = riverStones(rp);
         for (let i = 0; i < st.length; i++) bucket(riverChunkKey(st[i][0], st[i][1])).decals.push(st[i]);
         let fp = frontPieces(rp);
-        for (let i = 0; i < fp.length; i++) bucket(((fp[i][1] / TCHUNK) | 0) * 1000 + ((fp[i][0] / TCHUNK) | 0)).fronts.push(fp[i]);
+        for (let i = 0; i < fp.length; i++) { let bk = bucket(((fp[i][1] / TCHUNK) | 0) * 1000 + ((fp[i][0] / TCHUNK) | 0)); bk.fronts.push(fp[i]); boxAdd(bk, fp[i][2], 0, fp[i][2].x.length - 1); }
     }
     _riverProt = null;
     poolList.sort((p, q) => p - q);
@@ -2956,6 +3166,10 @@ function create() {
                     if (!ovSeen.has(y * gridSize + x)) { ovSeen.add(y * gridSize + x); terrainOverrides.push([x, y]); }
                 };
                 terrainOverrides.forEach(([x, y]) => overrideTile(x, y, true));
+                { // v1.0.77：generateNewMap 新增的「死端延伸河」若碰到玩家已解鎖土地 / 池 / 裝飾 / 地形覆寫 → 整條延伸還原成原地形（舊存檔的土地與建築絕不被新河蓋掉；該河退回原本的死端，渲染成小池塘）
+                    let occ = new Set(); (data.pools || []).forEach(p => occ.add(p.y * gridSize + p.x)); (data.decors || []).forEach(d => occ.add(d.y * gridSize + d.x));
+                    dropRiverExtensions((x, y) => occ.has(y * gridSize + x));
+                }
                 if (!(data.terrainVersion >= 2)) {
                     (data.unlockedTiles || []).forEach(([x, y]) => overrideTile(x, y, y >= 0 && y < gridSize && x >= 0 && x < gridSize && !legacyIsBeach(x, y)));
                     (data.pools || []).forEach(p => overrideTile(p.x, p.y, true));
@@ -5028,14 +5242,23 @@ function updateTerrainChunks(minGx, maxGx, minGy, maxGy, vX, vY, vW, vH) {
     // 以分塊 4 個角格投影出的螢幕外框（外加 32px 邊距）與鏡頭可視範圍求交，只選真正可見的分塊
     let c0x = (minGx / TCHUNK) | 0, c1x = (maxGx / TCHUNK) | 0, c0y = (minGy / TCHUNK) | 0, c1y = (maxGy / TCHUNK) | 0;
     let sel = [], M = 32;
+    if (!riverNet) buildRiverNet(); // v1.0.77：河帶外框（bb）要先有河網
+    const rbm = riverNet.byChunk, selSet = new Set();
     for (let cy = c0y; cy <= c1y; cy++) {
         for (let cx = c0x; cx <= c1x; cx++) {
             let x0 = cx * TCHUNK, y0 = cy * TCHUNK, x1 = Math.min(gridSize, x0 + TCHUNK) - 1, y1 = Math.min(gridSize, y0 + TCHUNK) - 1;
             let bx0 = offsetX + (x0 - y1) * halfWidth - halfWidth - M, bx1 = offsetX + (x1 - y0) * halfWidth + halfWidth + M;
             let by0 = offsetY + (x0 + y0) * halfHeight - M, by1 = offsetY + (x1 + y1) * halfHeight + halfHeight * 2 + M;
+            let rb = rbm.get(cy * 1000 + cx);
+            if (rb) { bx0 = Math.min(bx0, rb.bb.x0 - M); bx1 = Math.max(bx1, rb.bb.x1 + M); by0 = Math.min(by0, rb.bb.y0 - M); by1 = Math.max(by1, rb.bb.y1 + M); }
             if (bx1 < vX || bx0 > vX + vW || by1 < vY || by0 > vY + vH) continue;
-            sel.push(cy * 1000 + cx);
+            sel.push(cy * 1000 + cx); selSet.add(cy * 1000 + cx);
         }
+    }
+    // 河帶自己的分塊（中心線在視野外、但 5x 河帶伸進視野）：掃描範圍（minGx..）之外的分塊也要選
+    for (let [k, rb] of rbm) {
+        if (selSet.has(k) || rb.bb.x1 + M < vX || rb.bb.x0 - M > vX + vW || rb.bb.y1 + M < vY || rb.bb.y0 - M > vY + vH) continue;
+        sel.push(k);
     }
     let selKey = sel.join(',');
     if (selKey !== terrainSelKey) {
