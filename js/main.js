@@ -337,13 +337,17 @@ const MT_VS = 1.5; // 山精靈垂直放大倍率（底部錨點不動）
 const MT_BIG = 5, WF_BIG = 5;
 // 大山 / 大瀑布一律往「背景」方向壓低深度：原本深度 = x+y（與同對角線的建築/妖怪排序），5 倍後山底會鋪到起始區 → 山 / 瀑布一律減 BIG_DEPTH_BACK，
 // 起始區地面覆蓋層（D_START_GROUND）與起始區物件（>= 起始區最小 x+y - 0.95）永遠在其上；💰（x+y+0.6）亦然。
-// 起始區北側山脊 x+y <= 起始區最小 x+y(S0) + 6；瀑布深度再 +WF_FRONT_LIFT（高於同側山精靈）→ 最大 = S0 + 6 + 3.5 - 12 = S0 - 2.5 < D_START_GROUND = S0 - 1.5。
-const BIG_DEPTH_BACK = 12, WF_FRONT_LIFT = 3.5;
+// 起始區北側山脊 x+y <= 起始區最小 x+y(S0) + 6；瀑布深度再 +WF_FRONT_LIFT（高於同側山精靈）→ 最大 = S0 + 6 + 3.5 - BIG_DEPTH_BACK(v1.0.76 時為 12 → S0 - 2.5；現 56 更低) < D_START_GROUND = S0 - 2.3（v1.0.79 起覆蓋層含 1 圈可買地與山谷道）。
+// v1.0.79：12 → 56。山精靈往上長最多 ~772px = 48 行、崖壁 ~507px = 32 行 → BACK >= 52 時，被山 / 崖壁精靈外框蓋到的建物 / 池 / 客人（深度 x+y+0.x）一律畫在精靈之上（舊存檔散在各處的溫泉不會被後方的大山 / 瀑布崖壁蓋住）；山之間 / 山與崖壁 / 河段的相對順序不變（全部同減）。
+const BIG_DEPTH_BACK = 56, WF_FRONT_LIFT = 3.5;
 // v1.0.76：起始區「前方」（南 / 東 / 西）的山 / 崖壁深度 x+y-12 可高於起始區物件 → 精靈外框與起始區螢幕外框相交者，深度一律夾到 D_START_GROUND 之下（起始區地面覆蓋層與其上所有物件在上）。
 // 💰 擴地標記改用固定高深度帶（高於所有山 / 崖壁最大深度 ~1600，低於 HUD 2000）。
 const D_SIGN_BASE = 1700;
-function startScreenRect() { // 起始 9x9 菱形的螢幕外框（保守取外接矩形）；僅依 START_HALF / centerGrid / 投影，重複使用
-    return { l: offsetX - (2 * START_HALF + 1) * halfWidth, r: offsetX + (2 * START_HALF + 1) * halfWidth, t: offsetY + (2 * centerGrid - 2 * START_HALF) * halfHeight, b: offsetY + (2 * centerGrid + 2 * START_HALF + 2) * halfHeight };
+function startScreenRect() { // 起始 9x9 + 1 圈可買地（D_START_GROUND 覆蓋層）+ 山谷道（v1.0.79：valley）的螢幕外框（保守取外接矩形）；僅依 START_HALF / centerGrid / 投影 / valley，重複使用
+    const m = START_HALF + 1;
+    let l = offsetX - (2 * m + 1) * halfWidth, r = offsetX + (2 * m + 1) * halfWidth, t = offsetY + (2 * centerGrid - 2 * m) * halfHeight, b = offsetY + (2 * centerGrid + 2 * m + 2) * halfHeight;
+    if (typeof valley !== 'undefined' && valley) { l = Math.min(l, offsetX + valley.rect.l); r = Math.max(r, offsetX + valley.rect.r); t = Math.min(t, offsetY + valley.rect.t); b = Math.max(b, offsetY + valley.rect.b); }
+    return { l: l, r: r, t: t, b: b };
 }
 function bigSpriteDepth(depth, px, py, hw, up, dn) { // 山 / 崖壁：外框碰到起始區 → 深度壓到起始區地面覆蓋層之下
     const R = startScreenRect();
@@ -354,6 +358,7 @@ const MT_EXT = { l: Math.ceil(124 * 0.5 * MT_BIG) + 16, up: Math.ceil(146 * 0.5 
 const WF_EXT = { l: Math.ceil(160 * WF_BIG) + 16, up: Math.ceil(203 / 216 * 108 * WF_BIG) + 16, dn: Math.ceil(5 / 216 * 108 * WF_BIG) + 24 };
 const MT_SCAN_FWD = 5 + 4 * MT_BIG, MT_SCAN_BACK = 2 + 3 * MT_BIG; // 山 / 崖壁掃描範圍（格）：往螢幕下方（山底在視野外、山身在視野內）與上方各多掃幾格
 const MT_ANCHOR = [[101,32],[92,41],[106,60],[88,84],[83,86],[110,47],[106,105],[124,144],[120,146]];
+const MT_TEX = [[202, 82], [184, 87], [212, 113], [175, 128], [166, 128], [221, 102], [212, 158], [248, 206], [239, 206]]; // 山精靈貼圖尺寸（px，與 MT_KEYS 同序）
 let mtVar = new Int8Array(0); // 每格山圖樣索引；-1 = 只有岩石地面（或非山）
 let terrainSN = 0;
 // 瀑布（-4）必須緊鄰山（東北 x,y-1 或西北 x-1,y）；山被購買/覆寫清掉後降為河流（-3）
@@ -369,7 +374,7 @@ function fixOrphanWaterfalls() {
     }
     if (changed) invalidateRiverTopology(); // -4 → -3 改變河網拓撲（瀑布延伸臂消失）
 }
-function assignMountainSprites() {
+function assignMountainSprites(raw) { // raw = true：只做原始分配（不套山谷安全網；carveValley 專用）
     let sN = mapSeed | 0; terrainSN = sN;
     if (mtVar.length !== gridSize * gridSize) mtVar = new Int8Array(gridSize * gridSize);
     mtVar.fill(-1);
@@ -417,6 +422,7 @@ function assignMountainSprites() {
         if (!ne && !nw) continue;
         if (typeof revealFall === 'function') revealFall(x, y);
     }
+    if (!raw) applyValleyZone(); // v1.0.79：山谷道上不得有山精靈
 }
 // ---- 地形生成（v1.0.73 起移到頂層，供遷移與測試使用）----
 // 起始區北側山脊（確定性，只由 mapSeed 決定）。螢幕座標 x=(gx-gy)*32, y=(gx+gy)*16，所以螢幕「上方」= gx+gy 變小（-x/-y 角）。
@@ -437,6 +443,199 @@ function stampStartRidge(sN) {
     for (let y = centerGrid - R; y <= centerGrid + R; y++) for (let x = centerGrid - R; x <= centerGrid + R; x++) {
         let t = mapData[y][x];
         if (t.status === 0 && !inStart(x, y, START_GAP) && startRidgeTile(x, y, sN)) t.status = -2;
+    }
+}
+// ---- v1.0.79：山谷（owner：「第一座溫泉被山包起來了，怪物走不進去」）----
+// 根因：v1.0.75/76 把山 / 崖壁放大 5 倍（精靈高 ~770px、寬 ~620px），起始 9x9 以外一圈圈都被畫在上面的山蓋住 → 起始區看起來是山中的深坑，沒有路進出；
+// 客人又是「生在起始區中心、池子旁邊」（getIslandStart 取離島心最近的可走格）→ 憑空冒出來。
+// 修法：起始區前方（偏好螢幕正下方 = 客人來的方向；被河 / 海擋住就偏東 / 偏西）一定有一條山谷道：從 1 圈出發的 Dijkstra 路徑走到距島心 >= VAL_GOAL 格的低地，兩側各 VAL_R 格（共 5 格寬以上），路徑 + 半寬內沒有河 / 海 / 瀑布；確定性：只由 mapSeed 與（河之後的）地形決定。
+//  · 道上沒有山格；任何精靈外框蓋到道上格子中心的山一律不長（先拔山格成草地，剩下的由 applyValleyZone 只拔精靈）→ 谷前方開闊低地，兩旁與北邊仍有山。
+//  · 起始區 + 1 圈可買地 + 山谷道 = 地面覆蓋層（inStartOverlay → D_START_GROUND）；覆蓋它的大山精靈（北側山脊底部等）一律夾到覆蓋層之下。
+//  · 客人從谷道走進來 / 走出去（見 getIslandStart 的 gate / valley.out）。
+// 全部只依 mapSeed 與已生成的河 / 山（在河之後才動工）→ 舊存檔載入時同樣重現；只會把山改成草地，不會把任何格子變成山 / 河（玩家的建築與土地不受影響）。
+const VAL_R = 2, VAL_GOAL = 42, VAL_MOUTH = 16, VAL_OUT = 10, VAL_WIN = 45; // VAL_R：谷道半寬（格，方形膨脹）；VAL_GOAL：道走到距島心 >= 42 格的開闊低地為止；VAL_MOUTH：谷口（地面覆蓋層）= 道上前 16 步；VAL_OUT：客人入場點 = 道上第 10 步
+let valley = null; // { mask(Uint8Array, 1 = 淨空區, 2 = 谷口覆蓋層), x0 / y0 / n（視窗）, zone(SAT), rect{l,r,t,b}(谷口相對 offsetX/offsetY 的螢幕外框), gate{x,y}, out{x,y}|null, path[] } 或 null（沒找到路）
+function valleyInLane(x, y) { // 格 (x,y) 在山谷口（地面覆蓋層）內
+    if (!valley) return false;
+    let i = x - valley.x0, j = y - valley.y0;
+    return i >= 0 && j >= 0 && i < valley.n && j < valley.n && (valley.mask[j * valley.n + i] & 2) !== 0;
+}
+function valleyInZone(x, y) { // 格 (x,y) 在山谷淨空區內（含涉水的河格）
+    if (!valley) return false;
+    let i = x - valley.x0, j = y - valley.y0;
+    return i >= 0 && j >= 0 && i < valley.n && j < valley.n && valley.mask[j * valley.n + i] !== 0;
+}
+function inStartOverlay(x, y) { return inStart(x, y, 1) || valleyInLane(x, y); } // 地面覆蓋層（D_START_GROUND）涵蓋的格：起始區 + 1 圈 + 山谷口
+function makeSat(a0, a1, b0, b1, has) { // 點集（a = x-y, b = x+y）的二維前綴和
+    const w = a1 - a0 + 1, h = b1 - b0 + 1, sat = new Int32Array((w + 1) * (h + 1));
+    for (let j = 0; j < h; j++) { let run = 0; for (let i = 0; i < w; i++) { if (has(a0 + i, b0 + j)) run++; sat[(j + 1) * (w + 1) + i + 1] = sat[j * (w + 1) + i + 1] + run; } }
+    return { a0: a0, a1: a1, b0: b0, b1: b1, w: w, h: h, sat: sat };
+}
+function satCount(z, l, r, t, b) { // 螢幕外框（相對座標；格中心 X = (x-y)*32, Y = (x+y)*16+16）內有幾個點
+    let i0 = Math.max(z.a0, Math.ceil(l / 32)), i1 = Math.min(z.a1, Math.floor(r / 32)), j0 = Math.max(z.b0, Math.ceil((t - 16) / 16)), j1 = Math.min(z.b1, Math.floor((b - 16) / 16));
+    if (i1 < i0 || j1 < j0) return 0;
+    i0 -= z.a0; i1 -= z.a0; j0 -= z.b0; j1 -= z.b0; const W1 = z.w + 1;
+    return z.sat[(j1 + 1) * W1 + i1 + 1] - z.sat[j0 * W1 + i1 + 1] - z.sat[(j1 + 1) * W1 + i0] + z.sat[j0 * W1 + i0];
+}
+function mtRectRel(mx, my, v, out) { // = mtSpriteRect 去掉 offsetX / offsetY（同一組抖動 / 縮放 / 錨點；ART_S = 1/2）→ out[0..3] = l, r, t, b
+    const sc = 0.5 * MT_BIG, scy = 0.5 * MT_VS * MT_BIG;
+    const px = (mx - my) * 32 + Math.round((hash2(mx, my, terrainSN + 808) - 0.5) * 10), py = (mx + my) * 16 + 16 + Math.round((hash2(mx, my, terrainSN + 809) - 0.5) * 4);
+    out[0] = px - MT_ANCHOR[v][0] * sc; out[1] = px + (MT_TEX[v][0] - MT_ANCHOR[v][0]) * sc; out[2] = py - MT_ANCHOR[v][1] * scy; out[3] = py + (MT_TEX[v][1] - MT_ANCHOR[v][1]) * scy;
+}
+const _vr4 = [0, 0, 0, 0];
+const VAL_WF = { foot: 0.34, hw: 400 + 16, up: 507 + 16, dn: 33 + 16 }; // 崖壁精靈外框（320x216 * 2.5，錨點 203/216；FALL_FOOT = 0.34，含餘裕）
+function cliffOverlapsZone(x, y, ne, z) { // 瀑布格 (x,y) 的崖壁精靈外框是否蓋到 z 內的格子中心
+    const fx = (x - y) * 32 + (ne ? 1 : -1) * VAL_WF.foot * 32, fy = (x + y) * 16 + 16 - VAL_WF.foot * 16;
+    return satCount(z, fx - VAL_WF.hw, fx + VAL_WF.hw, fy - VAL_WF.up, fy + VAL_WF.dn) > 0;
+}
+function isWaterfallSource(x, y) { return (y + 1 < gridSize && mapData[y + 1][x].status === -4) || (x + 1 < gridSize && mapData[y][x + 1].status === -4); } // 山格 (x,y) 是某座瀑布的 NE / NW 來源山
+function carveValley(sN) { // 前提：mtVar 已是「原始」分配（assignMountainSprites(true)）；結束後呼叫端須再分配一次
+    const c = centerGrid, H = START_HALF, R = VAL_WIN, n = 2 * R + 1, x0 = c - R, y0 = c - R;
+    valley = null;
+    const blocked = new Uint8Array(n * n), bad = new Uint8Array(n * n), tmp = new Uint8Array(n * n), river = new Uint8Array(n * n), nearRiver = new Uint8Array(n * n);
+    for (let y = y0; y < y0 + n; y++) for (let x = x0; x < x0 + n; x++) {
+        let st = mapData[y][x].status;
+        if (st === -3) river[(y - y0) * n + (x - x0)] = 1; // 河（-3）：盡量繞開，被河包死時才「涉水」穿過（ford：道上的河格客人可直線走過，河仍在）
+        else if (st === -4 || st <= -5 || (st === -2 && isWaterfallSource(x, y))) blocked[(y - y0) * n + (x - x0)] = 1;
+    }
+    // 河格到道上的路徑代價：河格 +30、半寬內有河 +4（路徑偏好離河 >= 3 格）
+    { const tmp2 = new Uint8Array(n * n); for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { let v = 0; for (let k = Math.max(0, i - VAL_R); k <= Math.min(n - 1, i + VAL_R); k++) if (river[j * n + k]) { v = 1; break; } tmp2[j * n + i] = v; } for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { let v = 0; for (let k = Math.max(0, j - VAL_R); k <= Math.min(n - 1, j + VAL_R); k++) if (tmp2[k * n + i]) { v = 1; break; } nearRiver[j * n + i] = v; } }
+    const dilate = (src, dst, r) => { // 方形膨脹（可分離）
+        for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { let v = 0; for (let k = Math.max(0, i - r); k <= Math.min(n - 1, i + r); k++) if (src[j * n + k]) { v = 1; break; } tmp[j * n + i] = v; }
+        for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { let v = 0; for (let k = Math.max(0, j - r); k <= Math.min(n - 1, j + r); k++) if (tmp[k * n + i]) { v = 1; break; } dst[j * n + i] = v; }
+    };
+    const blocked0 = blocked.slice(); // 純地形封鎖（崖壁外框封鎖是疊加的；最後一輪還原並放行崖壁）
+    const ringD = (x, y) => Math.max(Math.abs(x - c), Math.abs(y - c)) - H; // 0 = 起始區邊緣格，1 = 1 圈
+    let path = null, zoneMask = null, zone = null, ignoreCliff = false, hide = null; // ignoreCliff：崖壁外框封鎖把路全堵死時的最後手段（還原純地形封鎖，崖壁蓋到谷口外的地面也接受）
+    for (let iter = 0; iter < 8 && !path; iter++) {
+        dilate(blocked, bad, VAL_R);
+        // Dijkstra：從 1 圈（前方半邊）出發，走到距島心 >= VAL_GOAL 的開闊低地；路徑格（含半寬 VAL_R 的方形）不得碰河 / 海 / 瀑布來源；偏好螢幕正下方（|u-v| 小）、不爬山（山格要拔掉，代價高）
+        const dist = new Float64Array(n * n).fill(1e18), prev = new Int32Array(n * n).fill(-1), heap = [];
+        const hpush = (d, k) => { heap.push([d, k]); let i = heap.length - 1; while (i > 0) { let p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; let t = heap[p]; heap[p] = heap[i]; heap[i] = t; i = p; } };
+        const hpop = () => { let top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { let l = 2 * i + 1, r = l + 1, m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; let t = heap[m]; heap[m] = heap[i]; heap[i] = t; i = m; } } return top; };
+        for (let y = c - H - 1; y <= c + H + 1; y++) for (let x = c - H - 1; x <= c + H + 1; x++) {
+            if (ringD(x, y) !== 1 || (x - c) + (y - c) < 0) continue; // 前方（螢幕下半）的 1 圈
+            let k = (y - y0) * n + (x - x0); dist[k] = 0.05 * Math.abs(x - y); hpush(dist[k], k);
+        }
+        let goal = -1;
+        while (heap.length) {
+            let [d, k] = hpop(); if (d > dist[k]) continue;
+            let x = x0 + (k % n), y = y0 + ((k / n) | 0);
+            if (Math.hypot(x - c, y - c) >= VAL_GOAL) { goal = k; break; }
+            for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                let nx = x + dx, ny = y + dy; if (nx < x0 || ny < y0 || nx >= x0 + n || ny >= y0 + n) continue;
+                let nk = (ny - y0) * n + (nx - x0), rd = ringD(nx, ny);
+                if (rd > 1 && (bad[nk] || (nx - c) + (ny - c) < 2)) continue; // 1 圈以外的格：半寬內不得有河 / 海；不往北半邊走
+                if (dx && dy && rd > 1 && (blocked[(y - y0) * n + (nx - x0)] || blocked[(ny - y0) * n + (x - x0)])) continue; // 不切角
+                let nd = d + (dx && dy ? 1.4142 : 1) * (1 + (mapData[ny][nx].status === -2 ? 2.5 : 0) + (river[nk] ? 30 : nearRiver[nk] ? 4 : 0)) + 0.05 * Math.abs(nx - ny);
+                if (nd < dist[nk]) { dist[nk] = nd; prev[nk] = k; hpush(nd, nk); }
+            }
+        }
+        if (goal < 0) { if (ignoreCliff) break; ignoreCliff = true; blocked.set(blocked0); continue; }
+        let pth = []; for (let k = goal; k >= 0; k = prev[k]) pth.push(k); pth.reverse();
+        // 淨空區 = 路徑方形膨脹 VAL_R；谷口 = 前 VAL_MOUTH 步的膨脹
+        const seed1 = new Uint8Array(n * n); pth.forEach(k => { seed1[k] = 1; });
+        const zm = new Uint8Array(n * n); dilate(seed1, zm, VAL_R);
+        const seed2 = new Uint8Array(n * n); for (let q = 0; q < Math.min(pth.length, VAL_MOUTH); q++) seed2[pth[q]] = 1;
+        const mm = new Uint8Array(n * n); dilate(seed2, mm, VAL_R);
+        for (let k = 0; k < n * n; k++) zm[k] = (zm[k] ? 1 : 0) | (mm[k] ? 2 : 0);
+        // 淨空區的 SAT（以螢幕座標點計）
+        let a0 = 1e9, a1 = -1e9, b0 = 1e9, b1 = -1e9;
+        for (let k = 0; k < n * n; k++) if (zm[k]) { let x = x0 + (k % n), y = y0 + ((k / n) | 0), a = x - y, b = x + y; if (a < a0) a0 = a; if (a > a1) a1 = a; if (b < b0) b0 = b; if (b > b1) b1 = b; }
+        // 起始區 + 1 圈不算（地面覆蓋層 + 深度夾制已保護）；zFar 再扣掉谷口（同樣在覆蓋層與夾制之下）：崖壁只要不蓋到谷口以外的淨空區即可
+        const zin = (a, b, mm) => { if ((a + b) & 1) return false; let x = (a + b) / 2, y = (b - a) / 2, i = x - x0, j = y - y0; return i >= 0 && j >= 0 && i < n && j < n && zm[j * n + i] !== 0 && (mm || !(zm[j * n + i] & 2)) && !inStart(x, y, 1); };
+        const z = makeSat(a0, a1, b0, b1, (a, b) => zin(a, b, true)), zFar = makeSat(a0, a1, b0, b1, (a, b) => zin(a, b, false));
+        // 瀑布崖壁精靈外框蓋到淨空區 → 把崖壁外框內的格設為封鎖後重找（北側瀑布在起始區後方，不在 b >= 2c 之南）
+        let cliffHit = false;
+        hide = new Set();
+        for (let y = c - 70; y <= c + 110; y++) for (let x = c - 70; x <= c + 110; x++) {
+            if (mapData[y][x].status !== -4 || x + y < 2 * c - 20) continue;
+            let ne = mapData[y - 1][x].status === -2, nw = mapData[y][x - 1].status === -2; if (!ne && !nw) continue;
+            if (!cliffOverlapsZone(x, y, ne, zFar)) continue;
+            if (ignoreCliff) { hide.add(y * gridSize + x); continue; } // 最後手段：這座瀑布不畫崖壁（河仍在，源頭是水池），免得蓋住谷道
+            cliffHit = true;
+            const fx = (x - y) * 32 + (ne ? 1 : -1) * VAL_WF.foot * 32, fy = (x + y) * 16 + 16 - VAL_WF.foot * 16;
+            for (let yy = y0; yy < y0 + n; yy++) for (let xx = x0; xx < x0 + n; xx++) { let X = (xx - yy) * 32, Y = (xx + yy) * 16 + 16; if (X >= fx - VAL_WF.hw && X <= fx + VAL_WF.hw && Y >= fy - VAL_WF.up && Y <= fy + VAL_WF.dn) blocked[(yy - y0) * n + (xx - x0)] = 1; }
+        }
+        if (cliffHit) continue;
+        path = pth.map(k => [x0 + (k % n), y0 + ((k / n) | 0)]); zoneMask = zm; zone = z;
+    }
+    if (!path) return; // 找不到（起始區前方被河 / 海包死）：不開谷（valley = null；測試會抓到）
+    // v1.0.79 review：谷口地面覆蓋層（D_START_GROUND）會蓋住河帶（D_ROPE）→ 河格 5 格內（河帶最大半寬 RIV_VIS*RIV_HQ*RIV_BIG ~ 4.6 格）的谷口格不進覆蓋層（拿掉 mask 的 2 位元；淨空區 1 位元不變，山精靈仍清掉）。1 圈 / 起始區不動。
+    const noOvl = [];
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+        if (!(zoneMask[j * n + i] & 2)) continue;
+        let x = x0 + i, y = y0 + j, hit = false;
+        if (!inStart(x, y, 1)) for (let dy = -5; dy <= 5 && !hit; dy++) for (let dx = -5; dx <= 5; dx++) { let st = mapData[y + dy][x + dx].status; if (st === -3 || st === -4) { hit = true; break; } }
+        if (hit) { zoneMask[j * n + i] &= ~2; noOvl.push(x, y); }
+    }
+    const zoneN = noOvl.length ? makeSat(-200, 200, 2 * c - 200, 2 * c + 200, (() => { const st = new Set(); for (let q = 0; q < noOvl.length; q += 2) st.add((noOvl[q] - noOvl[q + 1]) * 100000 + noOvl[q] + noOvl[q + 1]); return (a, b) => st.has(a * 100000 + b); })()) : null; // 沒有覆蓋層的谷口格（河邊）：連北側山脊的精靈也不得蓋到
+    if (zoneN) for (let y = c - 70; y <= c + 110; y++) for (let x = c - 70; x <= c + 110; x++) { // 崖壁蓋到這些格 → 該瀑布不畫崖壁（同最後手段）
+        if (mapData[y][x].status !== -4 || x + y < 2 * c - 20) continue;
+        let ne = mapData[y - 1][x].status === -2, nw = mapData[y][x - 1].status === -2; if ((ne || nw) && cliffOverlapsZone(x, y, ne, zoneN)) hide.add(y * gridSize + x);
+    }
+    // 谷口外框（螢幕，相對 offsetX / offsetY）與 gate / out
+    let rl = 1e9, rr = -1e9, rt = 1e9, rb = -1e9;
+    for (let k = 0; k < n * n; k++) if (zoneMask[k] & 2) { let x = x0 + (k % n), y = y0 + ((k / n) | 0), X = (x - y) * 32, Y = (x + y) * 16; if (X - 32 < rl) rl = X - 32; if (X + 32 > rr) rr = X + 32; if (Y < rt) rt = Y; if (Y + 32 > rb) rb = Y + 32; }
+    const gate = { x: Math.max(c - H, Math.min(c + H, path[0][0])), y: Math.max(c - H, Math.min(c + H, path[0][1])) };
+    valley = { mask: zoneMask, x0: x0, y0: y0, n: n, zone: zone, rect: { l: rl, r: rr, t: rt, b: rb }, gate: gate, out: null, path: path, hide: hide, zoneN: zoneN };
+    const inZone = (x, y) => { let i = x - x0, j = y - y0; return i >= 0 && j >= 0 && i < n && j < n && zoneMask[j * n + i] !== 0; };
+    for (let k = Math.min(path.length - 1, VAL_OUT); k >= 3 && !valley.out; k--) { // 入場點：道上盡量遠、且與 gate 之間的直線全在淨空區內
+        let px = path[k][0], py = path[k][1], len = Math.max(1, Math.ceil(Math.hypot(px - gate.x, py - gate.y) * 3)), ok = true;
+        for (let q = 0; q <= len && ok; q++) ok = inZone(Math.round(gate.x + (px - gate.x) * q / len), Math.round(gate.y + (py - gate.y) * q / len));
+        if (ok) valley.out = { x: px, y: py };
+    }
+    // 動工：淨空區內的山格 → 草地；精靈蓋到淨空區格子中心的山格 → 草地（南半邊；北側山脊不動；瀑布來源山格留著，精靈由 applyValleyZone 拔）
+    for (let k = 0; k < n * n; k++) if (zoneMask[k]) { let x = x0 + (k % n), y = y0 + ((k / n) | 0); if (mapData[y][x].status === -2) mapData[y][x].status = 0; }
+    const LO = c - 70, HI = c + 110;
+    for (let y = LO; y <= HI; y++) for (let x = LO; x <= HI; x++) {
+        if (mapData[y][x].status !== -2 || (x + y < 2 * c && startRidgeTile(x, y, terrainSN))) continue;
+        let v = mtVar[y * gridSize + x]; if (v < 0 || isWaterfallSource(x, y)) continue;
+        mtRectRel(x, y, v, _vr4);
+        if (satCount(zone, _vr4[0], _vr4[1], _vr4[2], _vr4[3]) > 0) mapData[y][x].status = 0;
+    }
+}
+function applyValleyZone() { // 安全網：仍蓋到山谷道格子中心的山精靈（來源山格 / 重新分配後新出現的峰 / 玩家覆寫後）一律只留岩石地面（南半邊；北側山脊由覆蓋層夾深度處理）
+    if (!valley) return;
+    const c = centerGrid, z = valley.zone, zn = valley.zoneN;
+    if (zn) for (let y = c - 70; y <= c + 110; y++) for (let x = c - 70; x <= c + 110; x++) { // 無覆蓋層的谷口格：北側山脊精靈也拔
+        let k = y * gridSize + x, v = mtVar[k]; if (v < 0 || mapData[y][x].status !== -2) continue;
+        mtRectRel(x, y, v, _vr4);
+        if (satCount(zn, _vr4[0], _vr4[1], _vr4[2], _vr4[3]) > 0) mtVar[k] = -1;
+    }
+    for (let y = c - 70; y <= c + 110; y++) for (let x = c - 70; x <= c + 110; x++) {
+        if ((x + y < 2 * c && startRidgeTile(x, y, terrainSN))) continue;
+        let k = y * gridSize + x, v = mtVar[k]; if (v < 0 || mapData[y][x].status !== -2) continue;
+        mtRectRel(x, y, v, _vr4);
+        if (satCount(z, _vr4[0], _vr4[1], _vr4[2], _vr4[3]) > 0) mtVar[k] = -1;
+    }
+}
+// 已解鎖土地（不含地面覆蓋層內者）不得被山精靈蓋住：精靈外框蓋到「已解鎖格中心」者拔掉（只剩岩石地面）。載入後呼叫一次；之後買地 / 擴地走 uncoverTile。
+function uncoverTile(x, y) {
+    if (inStartOverlay(x, y)) return;
+    const a = x - y, b = x + y, out = _vr4;
+    for (let bb = b - 17; bb <= b + 50; bb++) for (let aa = a - 12; aa <= a + 12; aa++) {
+        if (((aa + bb) & 1) !== 0) continue;
+        let mx = (aa + bb) / 2, my = (bb - aa) / 2;
+        if (mx < 0 || my < 0 || mx >= gridSize || my >= gridSize) continue;
+        let k = my * gridSize + mx, v = mtVar[k]; if (v < 0 || mapData[my][mx].status !== -2) continue;
+        mtRectRel(mx, my, v, out);
+        let X = a * 32, Y = b * 16 + 16;
+        if (X >= out[0] && X <= out[1] && Y >= out[2] && Y <= out[3]) mtVar[k] = -1;
+    }
+}
+function protectLoadedSprites() {
+    let a0 = 1e9, a1 = -1e9, b0 = 1e9, b1 = -1e9;
+    for (let y = 0; y < gridSize; y++) { let row = mapData[y]; for (let x = 0; x < gridSize; x++) if (row[x].unlocked && !inStartOverlay(x, y)) { let a = x - y, b = x + y; if (a < a0) a0 = a; if (a > a1) a1 = a; if (b < b0) b0 = b; if (b > b1) b1 = b; } }
+    if (a0 > a1) return;
+    const z = makeSat(a0, a1, b0, b1, (a, b) => { if ((a + b) & 1) return false; let x = (a + b) / 2, y = (b - a) / 2; return x >= 0 && y >= 0 && x < gridSize && y < gridSize && mapData[y][x].unlocked && !inStartOverlay(x, y); });
+    for (let b = b0 - 17; b <= b1 + 50; b++) for (let a = a0 - 12; a <= a1 + 12; a++) {
+        if ((a + b) & 1) continue;
+        let mx = (a + b) / 2, my = (b - a) / 2; if (mx < 0 || my < 0 || mx >= gridSize || my >= gridSize) continue;
+        let k = my * gridSize + mx, v = mtVar[k]; if (v < 0 || mapData[my][mx].status !== -2) continue;
+        mtRectRel(mx, my, v, _vr4);
+        if (satCount(z, _vr4[0], _vr4[1], _vr4[2], _vr4[3]) > 0) mtVar[k] = -1;
     }
 }
 function generateNewMap() {
@@ -502,7 +701,9 @@ function generateNewMap() {
     extendDeadRivers(sN); // v1.0.77
     markOceanBorders();
     fixOrphanWaterfalls();
-    assignMountainSprites();
+    assignMountainSprites(true); // 原始分配（供山谷判定哪些山精靈會蓋到谷道）
+    carveValley(sN);              // v1.0.79：起始區南尖端山谷道（只把山改草地；河 / 瀑布之後才動工 → 河網不變）
+    assignMountainSprites();      // 最終分配（含山谷安全網）
 
     // Place expedition village tiles in open ocean at various distances/directions
     function placeVillage(targetX, targetY) {
@@ -563,7 +764,6 @@ function updateAdjacency() {
 function mountainJitterX(x, y) { return Math.round((hash2(x, y, terrainSN + 808) - 0.5) * 10); }
 function mountainJitterY(x, y) { return Math.round((hash2(x, y, terrainSN + 809) - 0.5) * 4); }
 // v1.0.77：瀑布前方遮擋山精靈的移除（assignMountainSprites 以 typeof 守衛呼叫 → 只切地形段的舊測試不必提供 offsetX / cliffPlacement 等）
-const MT_TEX = [[202, 82], [184, 87], [212, 113], [175, 128], [166, 128], [221, 102], [212, 158], [248, 206], [239, 206]]; // 山精靈貼圖尺寸（px，與 MT_KEYS 同序）
 const FALL_REVEAL_DY = [0, -60, -140], FALL_REVEAL_RANGE = 36;
 function mtSpriteRect(mx, my, v, out) { // 山格 (mx,my) 的精靈外框（世界像素）→ out[0..3] = l, r, t, b
     let sc = ART_S * MT_BIG, scy = ART_S * MT_VS * MT_BIG, px = offsetX + (mx - my) * halfWidth + mountainJitterX(mx, my), py = offsetY + (mx + my) * halfHeight + 16 + mountainJitterY(mx, my);
@@ -651,10 +851,10 @@ function grassTint(x, y) {
 // ---- 河流網絡（v1.0.53；與 work/painted/render.py 1:1，函式/常數同名 snake↔camel）----
 // 由狀態 -3/-4 的格子（4 連通）建鏈：端點/匯流點（度數 != 2，或瀑布格）之間為一條鏈；以格子中心為折線（地面座標，格 (x,y) 中心 = (x,y)），
 // 兩端加延伸（瀑布→山側邊中點；入海→邊中點與海內 0.6 格），Chaikin 磨圓、等弧長重採樣（自鏈起點量起，跨分塊連續），再算每點法線/寬度/透明度/UV。
-const RIV_HQ = 1.60, RIV_QW = 0.62, RIV_DS = 1 / 6, RIV_REPEAT = 5.0, RIV_CHAIKIN = 3, STONE_STEP = 0.8, SEA_EXT = 1.5;
+const RIV_HQ = 1.60 * 2 / 3, RIV_QW = 0.62, RIV_DS = 1 / 6, RIV_REPEAT = 5.0, RIV_CHAIKIN = 3, STONE_STEP = 0.8, SEA_EXT = 1.5;
 const WF_CLIFF_OY = 203 / 216; // wf_cliff 潭中心（落水點）的垂直錨點
 const FALL_FOOT = 0.34;   // 瀑布落水點 / 泡沫中心：自瀑布格中心朝山的距離（格），在河軸線上（圖集泡沫幀同值）
-const FRONT_S = 4.0, FRONT_FADE = 1.2, FRONT_IN0 = 0.95, FRONT_IN1 = 1.8, FRONT_GCAP = 2.8; // v1.0.76：5x 崖壁把潭到河之間遮住 → 潭出水口（離河頭 FRONT_IN0..IN1 格淡入）起 FRONT_S 格（+淡出）再畫一份「出水」，深度在崖壁精靈之上；寬度上限 FRONT_GCAP 倍（避免水蓋到鄰近山腳）
+const FRONT_S = 4.0, FRONT_FADE = 1.2, FRONT_IN0 = 0.95, FRONT_IN1 = 1.8, FRONT_GCAP = 1.7; // v1.0.76：5x 崖壁把潭到河之間遮住 → 潭出水口（離河頭 FRONT_IN0..IN1 格淡入）起 FRONT_S 格（+淡出）再畫一份「出水」，深度在崖壁精靈之上；寬度上限 FRONT_GCAP 倍（避免水蓋到鄰近山腳）
 const FRONT_MAX = 40, FRONT_OCC_K = 9, FRONT_OCC_A = 4, FRONT_CLEAR = 5.0; // v1.0.76：出水段長度 = 沿河直到「前方（螢幕下方）不再有大山遮住」連續 FRONT_CLEAR 格（最短 FRONT_S、最長 FRONT_MAX）；深度抬到遮擋它的山之上；寬度上限在 5..14 格內由 FRONT_GCAP 漸放寬到 FRONT_GCAP+1.8
 function frontGCap(d) { return FRONT_GCAP + 1.7 * sm01(4, 12, d); }
 // v1.0.78：出水段與主河帶「同寬」（主河帶近瀑布處本身就受 frontGCap(d) 限制 → 出水段淡出處沒有寬度階）。
@@ -677,7 +877,7 @@ const RIV_SIGMA = 1.15, RIV_EDGE_LIM = 0.6; // 低通 sigma（弧長，格）；
 // 受保護土地（起始區 9x9 / 已解鎖土地 / 建築，皆為 _riverProt）：不縮窄河，而是把河帶**往沒有保護土地的一側平移**（保護側岸線守住、寬度維持）：沿法線兩側量到最近保護格的距離 L / R（<= 0.5 取 0.5 = 河格邊緣），
 //   以 min 濾波 + 盒狀模糊（RIV_PSM 點）平滑成 Ls / Rs（只會更保守），可見半寬 hv <= (Ls + Rs) / 2 才放得下（兩側都被夾住的罕見情形 → 才轉成 cap），平移量 c = clamp(0, hv - Rs, Ls - hv)（河格永遠在河帶內）。
 // 河帶彎道：寬河的中心線先以更大的高斯（flattenBends）反覆拉直到「內岸半徑 >= 可見半寬 / RIV_CURV_K」，位移夾在 RIV_FLAT_DEV 內（河格仍在河帶內）；拉直不了的髮夾彎寧可內岸略折（約 1.6% 取樣點）也不壓窄河（曲率 cap 沿流向往上游傳會把整條河壓成細流）。
-const RIV_BIG = 5, RIV_W0 = 2.8, RIV_QS = 40, RIV_GROW = 0.075;
+const RIV_BIG = 5, RIV_W0 = 1.7, RIV_QS = 40, RIV_GROW = 0.075;
 const RIV_PROT_MARGIN = 0.12, RIV_PROT_STEP = 0.25, RIV_PROT_RANGE = 26, RIV_CURV_K = 1.1, RIV_PSM = 36, RIV_SHIFT_MAX = 10, RIV_HMIN = 0.4, RIV_FLAT_DEV = 2.4, RIV_FLAT_SIGMA = 2.5;
 let _riverProt = null; // Uint8Array(gridSize^2)：1 = 受保護（已解鎖且不是山 / 河 / 瀑布 / 海）的格；buildRiverNet 期間有效
 let _riverProtCell = null; // Uint8Array：8x8 格一個旗標（該區有保護格）→ 絕大多數河點不用做法線掃描
@@ -1222,8 +1422,8 @@ function junctionFades(rps) {
         for (let e = 0; e < 2; e++) {
             if ((e === 0 ? rp.k0 : rp.k1) !== 'junc') continue;
             const ie = e === 0 ? 0 : n - 1, px = rp.x[ie], py = rp.y[ie], hw = RIV_VIS * RIV_HQ * rp.w[ie];
-            let covered = rp.cov && rp.cov[e];
-            if (!grid) { grid = new Map(); for (let cj = 0; cj < rps.length; cj++) { const o = rps[cj]; if (o.closed) continue; for (let i = 0; i < o.x.length; i += 3) { if (o.s[i] < 0.5 || o.L - o.s[i] < 0.5 || o.a[i] < 0.9) continue; const k = key(o.x[i], o.y[i]); let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(cj, i); } } }
+            let covered = false; // v1.0.79：只認幾何（端點在另一條河帶的半寬內）；河變窄後 thruNodes 旗標的「穿過河」中心線可能離端點超過半寬 → 不能只靠旗標
+            if (!grid) { grid = new Map(); for (let cj = 0; cj < rps.length; cj++) { const o = rps[cj]; if (o.closed) continue; for (let i = 0; i < o.x.length; i++) { if (o.s[i] < 0.5 || o.L - o.s[i] < 0.5 || o.a[i] < 0.9) continue; const k = key(o.x[i], o.y[i]); let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(cj, i); } } }
             if (!covered) {
                 const cx = (px / CS) | 0, cy = (py / CS) | 0;
                 for (let dx = -1; dx <= 1 && !covered; dx++) for (let dy = -1; dy <= 1 && !covered; dy++) {
@@ -1539,7 +1739,7 @@ function makeRiverLanes(rp, i0, i1, out, depth, tint, maskOut) { // out: lane �
 // v1.0.76（改版）：河道由 lip 起「幾乎正對螢幕上方」（遠離觀眾，朝崖頂後方的森林 / 遠峰）走 UP_LEN 像素，緩蛇行（<= ±16px）；起寬 ≈ 水口寬（半寬 UP_HW0），往遠端收窄到 UP_HW1，末段淡出到森林 / 霧。
 // 每座瀑布：1 條深色「濕岸」帶（比水面寬一圈，tint 變暗）+ 水面河帶（貼圖 u 往 lip 捲動）+ 白浪流紋帶 + 兩側岸石（池化前先建一次的 image）。深度 = 崖壁精靈深度 + 0.002 起（高於崖壁與其後的山；低於前方的山）。
 // 保護：頂點螢幕座標反推回地面格（見 makeRopeMask）→ 落在已解鎖土地 / 起始區 / 建築（含其上方精靈遮蓋範圍）者淡出；包圍盒碰到起始區螢幕外框則深度夾到起始區地面覆蓋層之下。建一次，離開視野只隱藏。
-const WF_LIP = { x: 160, y: 99 }, UP_LEN = 290, UP_N = 22, UP_HW0 = 37, UP_HW1 = 14, UP_ROCKS = 5;
+const WF_LIP = { x: 160, y: 99 }, UP_LEN = 290, UP_N = 22, UP_HW0 = 37 * 2 / 3, UP_HW1 = 14 * 2 / 3, UP_ROCKS = 5;
 const fallUps = new Map(), activeUps = [];
 function destroyUp(e) { e.r1.destroy(); if (e.r2) e.r2.destroy(); if (e.r3) e.r3.destroy(); for (let i = 0; i < e.rocks.length; i++) e.rocks[i].im.destroy(); }
 function bboxDepth(depth, bb) { // 包圍盒碰到起始區螢幕外框 → 深度壓到起始區地面覆蓋層之下（與 bigSpriteDepth 同規則，但用上游河道自己的外框）
@@ -3341,11 +3541,27 @@ function create() {
     }
 
     // Reverse BFS from the pool over the same walkable tiles findPath uses (unlocked, status 0/-1, no wall).
-    // Returns the reached tile nearest the pool's island centre, with its path (start -> pool), or null.
+    // Returns the reached tile nearest the pool's island centre (v1.0.79: main island = the valley gate on the start's front edge), with its path (start -> pool), or null.
     function clearSpawnFailCache() { pools.forEach(p => { p.spawnFailUntil = 0; }); }
     // v1.0.65：建物/裝飾變動 → 清出生失敗快取，並讓行走中的客人重新檢查剩餘路線
     let routeEpoch = 0;
     function invalidateRoutes() { routeEpoch++; invalidatePoolEntries(); clearSpawnFailCache(); settleNpcs(); } // v1.0.69：入口格快取失效；站在新池/覆蓋格上的村民 NPC 立刻挪到最近的空地
+    // v1.0.79：客人從山谷道走進來 / 走出去。純視覺的直線（不改尋路規則）：道上 valley.out（道口外 VAL_OUT 格）→ 起點 / 出口格 tile。
+    // 直線經過的每一格必須「已解鎖者可走（tileWalkable）、未解鎖者為草地」才走（否則直接在 tile 淡入 / 淡出）；回傳 { x, y（螢幕腳點）, len（px）} 或 null。
+    const _apr = { x: 0, y: 0, len: 0 };
+    function valleyApproach(tile, walls) {
+        if (!valley || !valley.out || Math.abs(tile.x - valley.gate.x) > 2 * START_HALF + 6 || Math.abs(tile.y - valley.gate.y) > 2 * START_HALF + 6) return null; // 只給主島起始區一帶的池
+        let ox = valley.out.x, oy = valley.out.y, dx = tile.x - ox, dy = tile.y - oy, n = Math.max(1, Math.ceil(Math.hypot(dx, dy) * 3));
+        for (let i = 0; i <= n; i++) {
+            let gx = Math.round(ox + dx * i / n), gy = Math.round(oy + dy * i / n);
+            if (gx === tile.x && gy === tile.y) continue;
+            let t = mapData[gy] && mapData[gy][gx]; if (!t) return null;
+            if (t.unlocked ? !tileWalkable(gx, gy, walls) : (t.status !== 0 && !(t.status === -3 && valleyInZone(gx, gy)))) return null; // 淨空區內的河格 = 涉水處（ford）
+        }
+        let A = tileToScreen(valley.out), B = tileToScreen(tile);
+        _apr.x = A.x; _apr.y = A.y; _apr.len = Math.hypot(B.x - A.x, B.y - A.y);
+        return _apr;
+    }
     function getIslandStart(pool) {
         let gx = pool.gridX, gy = pool.gridY;
         let now = Date.now();
@@ -3356,6 +3572,7 @@ function create() {
             if (d < bestD) { bestD = d; best = island; }
         });
         let icx = centerGrid + best.cx, icy = centerGrid + best.cy;
+        if (best.id === 0 && valley) { icx = valley.gate.x; icy = valley.gate.y; } // v1.0.79：客人從山谷道口（起始區南尖端 / 道口那一側的邊）進出，不再生在池邊的起始區中心
         let walls = guestBlockSet();
         let acc = poolAccessTile(pool); // v1.0.69：由入口格（可走）出發反向 BFS；找不到進出格 = 無法服務（快取 10 秒）
         if (!acc) { pool.spawnFailUntil = now + 10000; return null; }
@@ -3457,6 +3674,7 @@ function create() {
                 fixOrphanWaterfalls();
                 if (terrainSeamless) invalidateAllTerrain();
                 assignMountainSprites(); // 覆寫後重新分配山圖樣，避免山圖畫在被覆寫的格子上
+                protectLoadedSprites(); // v1.0.79：已解鎖土地（起始區覆蓋層以外）不得被山精靈蓋住（舊存檔的池 / 路 / 買來的地）
                 updateAdjacency();
 
                 if (data.activeExpedition) {
@@ -4200,7 +4418,7 @@ function create() {
                         for (let dx = -2; dx <= 2; dx++) {
                             let tx = icx + dx, ty = icy + dy;
                             if (tx >= 0 && tx < gridSize && ty >= 0 && ty < gridSize && mapData[ty][tx].status !== -7) {
-                                mapData[ty][tx].unlocked = true; invalidateRoutes(); tileViewDirty = true; if (terrainSeamless) { invalidateTerrainAt(tx, ty); invalidateRiverNear(tx, ty); }
+                                mapData[ty][tx].unlocked = true; uncoverTile(tx, ty); invalidateRoutes(); tileViewDirty = true; if (terrainSeamless) { invalidateTerrainAt(tx, ty); invalidateRiverNear(tx, ty); }
                             }
                         }
                     }
@@ -4605,7 +4823,7 @@ function create() {
             if (tile.isAdj) {
                 let cost = getTileExpandCost(landBought);
                 if (score >= cost) {
-                    score -= cost; tile.unlocked = true; invalidateRoutes(); tileViewDirty = true; if (terrainSeamless) { invalidateTerrainAt(clickGx, clickGy); invalidateRiverNear(clickGx, clickGy); } questStats.expandCount++; landBought++; clearSpawnFailCache(); updateAdjacency(); 
+                    score -= cost; tile.unlocked = true; uncoverTile(clickGx, clickGy); invalidateRoutes(); tileViewDirty = true; if (terrainSeamless) { invalidateTerrainAt(clickGx, clickGy); invalidateRiverNear(clickGx, clickGy); } questStats.expandCount++; landBought++; clearSpawnFailCache(); updateAdjacency(); 
                     selfRef.cameras.main.flash(200, 255, 255, 255, 0.2); 
                     showFloatingText(p.worldX, p.worldY, t('toastLandOk'), '#55efc4'); selfRef.addExp(50); selfRef.checkQuests();
                 } else { showFloatingText(p.worldX, p.worldY, t('toastLandCost', cost), '#ff7675'); }
@@ -4849,7 +5067,7 @@ function create() {
         // Start from a walkable tile on the same island as the pool (findPath can't cross ocean)
         let startTile = getIslandStart(targetPool); // reverse BFS, verified walkable; null if enclosed (cached 10s)
         if (!startTile) return;
-        let pathIn = startTile.path;
+        let pathIn = startTile.path, spawnEpoch = routeEpoch;
         
         let dbEntry = Phaser.Utils.Array.GetRandom(yokaiDatabase);
         if (!dbEntry.unlocked) {
@@ -4861,12 +5079,15 @@ function create() {
 
         targetPool.reserved++; 
         let startSx = offsetX + (startTile.x - startTile.y) * halfWidth; let startSy = offsetY + (startTile.x + startTile.y) * halfHeight;
+        let apr = valleyApproach(startTile, guestBlockSet()), aprX = apr ? apr.x : 0, aprY = apr ? apr.y : 0, aprLen = apr ? apr.len : 0; // v1.0.79：從山谷道走進來（apr 是共用物件 → 先取值）
         
         let yokaiTex = texOr(selfRef, 'px_' + dbEntry.key, dbEntry.key);
-        let yokai = selfRef.add.sprite(startSx, startSy + GUEST_FOOT_Y, yokaiTex).setOrigin(0.5, 1).setDepth(startTile.x+startTile.y+WALK_DEPTH_OFF); 
+        let yokai = selfRef.add.sprite(apr ? aprX : startSx, apr ? aprY : startSy + GUEST_FOOT_Y, yokaiTex).setOrigin(0.5, 1).setDepth(startTile.x+startTile.y+WALK_DEPTH_OFF); 
         if (yokaiTex !== dbEntry.key) yokai.setScale(ART_S); else yokai.setScale(1); // px 貼圖為 2x；程序貼圖維持 scale 1
 
+        const yokaiAlpha = dbEntry.id === 3 ? 0.7 : 1;
         if (dbEntry.id === 3) yokai.setAlpha(0.7);
+        if (apr) yokai.setAlpha(0);
         if (yokaiTex !== dbEntry.key) makeYokaiRig(selfRef, yokai, dbEntry.id, yokaiTex); // 有部件美術的妖怪（目前只有 id 0）走骨架動畫；其餘 null
 
         const onArrive = function() {
@@ -5004,7 +5225,21 @@ function create() {
 
                         questStats.yokaiServed++; selfRef.checkQuests(); 
                         // v1.0.66：離場沿避障路線走回出口（池格為允許起點），路線被擋/無路就原地淡出，絕不穿越溫泉池
-                        const fadeAway = (up) => { if (yokai.active) selfRef.tweens.add({ targets: yokai, y: yokai.y - (up ? 30 : 0), alpha: 0, duration: up ? 900 : 500, onComplete: () => yokai.destroy() }); };
+                        const fadeAway = (up) => {
+            if (!yokai.active) return;
+            // v1.0.79：正常離場（up）→ 沿山谷道走回 valley.out 再淡出（直線同進場；走不通就原地淡出）
+            let outA = up ? valleyApproach(startTile, guestBlockSet()) : null;
+            if (outA) {
+                const ox = outA.x, oy = outA.y, len = Math.hypot(ox - yokai.x, oy - yokai.y);
+                yokai.setFlipX(ox < yokai.x);
+                selfRef.tweens.add({ targets: yokai, x: ox, y: oy, duration: Math.max(200, len / (35.78 / 0.35) * 1000), ease: 'Linear',
+                    onUpdate: () => { yokai.setDepth(Math.max(0, (yokai.y - GUEST_FOOT_Y - offsetY) / halfHeight) + WALK_DEPTH_OFF); },
+                    onComplete: () => yokai.destroy() });
+                selfRef.tweens.add({ targets: yokai, alpha: 0, duration: Math.max(150, len / (35.78 / 0.35) * 500), delay: Math.max(50, len / (35.78 / 0.35) * 500) });
+                return;
+            }
+            selfRef.tweens.add({ targets: yokai, y: yokai.y - (up ? 30 : 0), alpha: 0, duration: up ? 900 : 500, onComplete: () => yokai.destroy() });
+        };
                         // v1.0.69：先從水中滑到入口格（深度隨腳點連續變化），再由入口格沿避障路線走回出口；沒有進出格 → 原地淡出
                         try {
                             let acc = poolAccessTile(targetPool);
@@ -5033,6 +5268,14 @@ function create() {
             }
         };
         // v1.0.64：自然行走（對角 + 拉直 + Catmull-Rom + 等速）；任何失敗退回舊的逐格 tween 行為
+        // v1.0.79：先從山谷道（valley.out）直線走到起點格（淡入），到了才開始避障路線；期間若建物變動（routeEpoch）→ 到站時重算路線 / 起點格被佔就放棄（釋放預約並淡出）。
+        const beginWalk = function() {
+        if (!yokai.active) return;
+        if (spawnEpoch !== routeEpoch) {
+            let walls0 = guestBlockSet(), acc0 = poolAccessTile(targetPool), p0 = tileWalkable(startTile.x, startTile.y, walls0) && acc0 ? findGuestPath(startTile.x, startTile.y, acc0.x, acc0.y, walls0) : null;
+            if (!p0) { onWalkFail(); return; }
+            pathIn = p0;
+        }
         let walked = false;
         try {
             let walls = guestBlockSet();
@@ -5056,6 +5299,14 @@ function create() {
             };
             step(1);
         }
+        };
+        if (apr) {
+            const A0 = { x: aprX, y: aprY }, B0 = { x: startSx, y: startSy + GUEST_FOOT_Y }, SPD = 35.78 / 0.35; // px/秒（同行走標稱速度）
+            selfRef.tweens.add({ targets: yokai, x: B0.x, y: B0.y, alpha: yokaiAlpha, duration: Math.max(200, aprLen / SPD * 1000), ease: 'Linear',
+                onStart: () => { yokai.setFlipX(B0.x < A0.x); },
+                onUpdate: () => yokai.setDepth(Math.max(0, (yokai.y - GUEST_FOOT_Y - offsetY) / halfHeight) + WALK_DEPTH_OFF),
+                onComplete: () => { if (yokai.active) { yokai.setPosition(B0.x, B0.y).setAlpha(yokaiAlpha); beginWalk(); } } });
+        } else beginWalk();
     }, loop: true });
 
     // 泡湯氛圍：蒸氣團 / ♨♥♪ 飄字 / 嘆息泡泡（物件池重用，數量有上限）
@@ -5369,8 +5620,9 @@ const _tDl = new Array(40);
 // 深度層（同深度時顯示清單插入順序決定誰在上，跨分塊邊界會因建塊順序不同而不同 → 每層明確分開）：
 //   地面（雙格）-5 + 分塊偏移/2 | 岩石 + 水池 -4.99 + 分塊偏移/2（永遠在所有地面之上）| 霧 -4 以外： Rope 河帶 -4.975 + 分塊偏移 | 岸石 -4.96 + 依實際螢幕 y 的偏移（< 0.009）| 物件：山 x+y、瀑布前景河帶/泡沫/瀑布 x+y-1+0.02（D_FALL，只高於來源山 x+y-1、低於 x+y-1+0.05 以上的建築/裝飾/水池/妖怪）
 // 分塊偏移 = (cx+cy)*1e-4 + cx*1e-7（< 0.011）：相鄰分塊的圖層重疊時固定由「較靠近螢幕下方」的分塊在上，與建塊順序無關（地面/岩石圖集邊緣刻意重疊，同層也要確定性）
-// v1.0.75：起始區（9x9）內部的地面再畫一份到 D_START_GROUND（= 起始區最小 x+y - 1.5）：高於「大山 / 崖壁」（最大 S0-2.5），低於起始區所有物件（>= S0-0.95）→ 5 倍大的山底鋪到起始區時也不會蓋住草地
-const D_START_GROUND = 2 * centerGrid - 2 * START_HALF - 1.5;
+// v1.0.75：起始區（9x9）內部的地面再畫一份到 D_START_GROUND：高於「大山 / 崖壁」（最大 S0-2.5），低於起始區所有物件（>= S0-0.95）→ 5 倍大的山底鋪到起始區時也不會蓋住草地。
+// v1.0.79：覆蓋範圍 = inStartOverlay（起始區 + 1 圈可買地 + 山谷道）；覆蓋層下的霧（-4）看不到 → 覆蓋層內未解鎖格的霧另畫一份在覆蓋層上（ofg）。
+const D_START_GROUND = 2 * centerGrid - 2 * START_HALF - 2.3; // v1.0.79：覆蓋層也涵蓋 1 圈可買地（最小 x+y = S0-2）→ 下調到 S0-2.3：仍高於山脊 / 瀑布最大深度 S0-2.5，低於圈上物件（>= S0-1.95）
 const D_GROUND = -5, D_ROCK = -4.99, D_ROPE = -4.975, D_STONE = -4.96, D_FALL = -1 + 0.02;
 const D_LANE = D_ROPE + 0.0125; // v1.0.76 河面白浪 / 岸邊泡沫帶：高於所有分塊的河帶（D_ROPE + 分塊偏移 < +0.011），低於岸石（>= D_STONE）→ 跨分塊邊界不會被鄰塊的河帶蓋掉
 function chunkOrder(cx, cy) { return (cx + cy) * 1e-4 + cx * 1e-7; }
@@ -5386,7 +5638,7 @@ function buildTerrainChunk(cx, cy) { // 例外安全：已建立的顯示物件�
     try { return buildTerrainChunkInner(cx, cy, made); } catch (e) { for (let i = made.length - 1; i >= 0; i--) { try { made[i].destroy(); } catch (e2) { /* ignore */ } } throw e; }
 }
 function buildTerrainChunkInner(cx, cy, made) {
-    let bl = null, ct = null, rbl = null, rct = null, fg = null, sbl = null, sct = null; // 沒有任何 bob（純深海）的分塊不配置 Blitter
+    let bl = null, ct = null, rbl = null, rct = null, fg = null, ofg = null, sbl = null, sct = null; // 沒有任何 bob（純深海）的分塊不配置 Blitter
     let glint = []; // 海面反光候選格（建塊時算好，免得每次平移重掃）
     let x0 = cx * TCHUNK, y0 = cy * TCHUNK, x1 = Math.min(gridSize, x0 + TCHUNK), y1 = Math.min(gridSize, y0 + TCHUNK);
     // 圖集為 2x 解析度；Phaser 的 Blitter 渲染器忽略自身縮放，故把 Blitter 放進縮放後的 Container（WebGL 以 parentMatrix 套用）；bob 座標需乘 ART_RES
@@ -5413,10 +5665,11 @@ function buildTerrainChunkInner(cx, cy, made) {
         for (let x = (cx === 0 ? -1 : x0); x < x1; x++) {
             let n = dualDrawList(x, y, _tDl); if (!n) continue;
             let wx = offsetX + (x - y) * halfWidth - 32, wy = offsetY + (x + y) * halfHeight + 16, tint = -1;
+            let ovl = inStartOverlay(x, y) && inStartOverlay(x - 1, y) && inStartOverlay(x, y - 1) && inStartOverlay(x - 1, y - 1);
             for (let i = 0; i < n; i++) {
                 if (tint < 0 && isTintedFrame(_tDl[i])) tint = grassTint(x + 0.5, y + 0.5); // 草層取格中心色調
                 put(_tDl[i], wx, wy, tint);
-                if (x > centerGrid - START_HALF && x <= centerGrid + START_HALF && y > centerGrid - START_HALF && y <= centerGrid + START_HALF) putStart(_tDl[i], wx, wy, tint); // 雙格 (x,y) 的 4 個格全在起始區內
+                if (ovl) putStart(_tDl[i], wx, wy, tint); // 雙格 (x,y) 的 4 個格全在地面覆蓋層內（起始區 + 1 圈 + 山谷道）
             }
         }
     }
@@ -5428,6 +5681,10 @@ function buildTerrainChunkInner(cx, cy, made) {
             if (!mapData[y][x].unlocked && st0 !== -7 && st0 !== -8 && st0 !== -5) { // 霧：左上角與地面幀一致（sx-32, sy），對齊格子菱形；舊的逐格霧精靈以中心為原點，位置不同
                 if (!fg) { fg = selfRef.add.blitter(0, 0, 'fog').setDepth(-4); made.push(fg); }
                 fg.create(sx - 32, sy);
+                if (inStartOverlay(x, y)) { // v1.0.79：覆蓋層（D_START_GROUND）會蓋住 -4 的霧 → 這一圈 / 山谷道上未解鎖的格，霧再畫一份在覆蓋層上
+                    if (!ofg) { ofg = selfRef.add.blitter(0, 0, 'fog').setDepth(D_START_GROUND + 0.01 + chunkOrder(cx, cy) * 0.5); made.push(ofg); }
+                    ofg.create(sx - 32, sy);
+                }
             }
             if ((st0 === -7 || st0 === -8) && hash2(x, y, terrainSN + 1001) < 0.02) glint.push(x, y);
             let n = rockDrawList(x, y, _tDl), tint = -1;
@@ -5772,7 +6029,7 @@ function update(time) {
                     if (mapData[y][x].unlocked) m.clearTint(); else m.setTint(0x8c8c8c);
                     m.setTexture('px_' + MT_KEYS[v]).setOrigin(MT_ANCHOR[v][0] / m.width, MT_ANCHOR[v][1] / m.height)
                      .setCrop().setPosition(mpx, mpy).setScale(ART_S * MT_BIG, ART_S * MT_VS * MT_BIG).setDepth(bigSpriteDepth(x + y - BIG_DEPTH_BACK, mpx, mpy, MT_EXT.l, MT_EXT.up, MT_EXT.dn)).setVisible(true); // setCrop()：清掉池中精靈曾當瀑布崖壁時的裁切
-                } else if (st === -4) {
+                } else if (st === -4 && !(valley && valley.hide.size && valley.hide.has(y * gridSize + x))) { // v1.0.79：valley.hide = 崖壁會蓋住谷道而不畫的瀑布（極少數地圖）
                     let ne = y > 0 && mapData[y - 1][x].status === -2, nw = x > 0 && mapData[y][x - 1].status === -2;
                     let sx = offsetX + (x - y) * halfWidth, sy = offsetY + (x + y) * halfHeight, fx = sx + (ne ? 1 : -1) * FALL_FOOT * halfWidth, fy = sy + halfHeight - FALL_FOOT * halfHeight;
                     if ((ne || nw) && spriteInView(vr, fx, fy, WF_EXT.l, WF_EXT.up, WF_EXT.dn)) { // v1.0.75：崖壁放大 5 倍（約 800x540）：以實際精靈外框剔除
