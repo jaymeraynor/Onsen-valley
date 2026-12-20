@@ -563,11 +563,12 @@ function carveValley(sN) { // 前提：mtVar 已是「原始」分配（assignMo
     }
     if (!path) return; // 找不到（起始區前方被河 / 海包死）：不開谷（valley = null；測試會抓到）
     // v1.0.79 review：谷口地面覆蓋層（D_START_GROUND）會蓋住河帶（D_ROPE）→ 河格 5 格內（河帶最大半寬 RIV_VIS*RIV_HQ*RIV_BIG ~ 4.6 格）的谷口格不進覆蓋層（拿掉 mask 的 2 位元；淨空區 1 位元不變，山精靈仍清掉）。1 圈 / 起始區不動。
+    const VALLEY_RIV_R = 3; // v1.0.80：河寬 1/3 → 河帶最大半寬 ~1.5 格（+河格半格）→ 排除半徑 5 → 3
     const noOvl = [];
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
         if (!(zoneMask[j * n + i] & 2)) continue;
         let x = x0 + i, y = y0 + j, hit = false;
-        if (!inStart(x, y, 1)) for (let dy = -5; dy <= 5 && !hit; dy++) for (let dx = -5; dx <= 5; dx++) { let st = mapData[y + dy][x + dx].status; if (st === -3 || st === -4) { hit = true; break; } }
+        if (!inStart(x, y, 1)) for (let dy = -VALLEY_RIV_R; dy <= VALLEY_RIV_R && !hit; dy++) for (let dx = -VALLEY_RIV_R; dx <= VALLEY_RIV_R; dx++) { let st = mapData[y + dy][x + dx].status; if (st === -3 || st === -4) { hit = true; break; } }
         if (hit) { zoneMask[j * n + i] &= ~2; noOvl.push(x, y); }
     }
     const zoneN = noOvl.length ? makeSat(-200, 200, 2 * c - 200, 2 * c + 200, (() => { const st = new Set(); for (let q = 0; q < noOvl.length; q += 2) st.add((noOvl[q] - noOvl[q + 1]) * 100000 + noOvl[q] + noOvl[q + 1]); return (a, b) => st.has(a * 100000 + b); })()) : null; // 沒有覆蓋層的谷口格（河邊）：連北側山脊的精靈也不得蓋到
@@ -851,7 +852,9 @@ function grassTint(x, y) {
 // ---- 河流網絡（v1.0.53；與 work/painted/render.py 1:1，函式/常數同名 snake↔camel）----
 // 由狀態 -3/-4 的格子（4 連通）建鏈：端點/匯流點（度數 != 2，或瀑布格）之間為一條鏈；以格子中心為折線（地面座標，格 (x,y) 中心 = (x,y)），
 // 兩端加延伸（瀑布→山側邊中點；入海→邊中點與海內 0.6 格），Chaikin 磨圓、等弧長重採樣（自鏈起點量起，跨分塊連續），再算每點法線/寬度/透明度/UV。
-const RIV_HQ = 1.60 * 2 / 3, RIV_QW = 0.62, RIV_DS = 1 / 6, RIV_REPEAT = 5.0, RIV_CHAIKIN = 3, STONE_STEP = 0.8, SEA_EXT = 1.5;
+// v1.0.80：河再縮為 v1.0.79 的 1/3 寬（owner）：RIV_THIRD 統一乘在四邊形半寬 RIV_HQ 上 → 主河 / 出水段 / 延伸 / 河口 / 保護夾制 / 岸石 / 白浪帶偏移全部同比例；與寬度無關的絕對量（泡沫帶 hw0、上游河道 UP_HW、浪脊縮放、谷口覆蓋層排除半徑）另行縮放。
+const RIV_THIRD = 1 / 3;
+const RIV_HQ = 1.60 * 2 / 3 * RIV_THIRD, RIV_QW = 0.62, RIV_DS = 1 / 6, RIV_REPEAT = 5.0, RIV_CHAIKIN = 3, STONE_STEP = 0.8, SEA_EXT = 1.5;
 const WF_CLIFF_OY = 203 / 216; // wf_cliff 潭中心（落水點）的垂直錨點
 const FALL_FOOT = 0.34;   // 瀑布落水點 / 泡沫中心：自瀑布格中心朝山的距離（格），在河軸線上（圖集泡沫幀同值）
 const FRONT_S = 4.0, FRONT_FADE = 1.2, FRONT_IN0 = 0.95, FRONT_IN1 = 1.8, FRONT_GCAP = 1.7; // v1.0.76：5x 崖壁把潭到河之間遮住 → 潭出水口（離河頭 FRONT_IN0..IN1 格淡入）起 FRONT_S 格（+淡出）再畫一份「出水」，深度在崖壁精靈之上；寬度上限 FRONT_GCAP 倍（避免水蓋到鄰近山腳）
@@ -878,7 +881,7 @@ const RIV_SIGMA = 1.15, RIV_EDGE_LIM = 0.6; // 低通 sigma（弧長，格）；
 //   以 min 濾波 + 盒狀模糊（RIV_PSM 點）平滑成 Ls / Rs（只會更保守），可見半寬 hv <= (Ls + Rs) / 2 才放得下（兩側都被夾住的罕見情形 → 才轉成 cap），平移量 c = clamp(0, hv - Rs, Ls - hv)（河格永遠在河帶內）。
 // 河帶彎道：寬河的中心線先以更大的高斯（flattenBends）反覆拉直到「內岸半徑 >= 可見半寬 / RIV_CURV_K」，位移夾在 RIV_FLAT_DEV 內（河格仍在河帶內）；拉直不了的髮夾彎寧可內岸略折（約 1.6% 取樣點）也不壓窄河（曲率 cap 沿流向往上游傳會把整條河壓成細流）。
 const RIV_BIG = 5, RIV_W0 = 1.7, RIV_QS = 40, RIV_GROW = 0.075;
-const RIV_PROT_MARGIN = 0.12, RIV_PROT_STEP = 0.25, RIV_PROT_RANGE = 26, RIV_CURV_K = 1.1, RIV_PSM = 36, RIV_SHIFT_MAX = 10, RIV_HMIN = 0.4, RIV_FLAT_DEV = 2.4, RIV_FLAT_SIGMA = 2.5;
+const RIV_PROT_MARGIN = 0.12, RIV_PROT_STEP = 0.25, RIV_PROT_RANGE = 26, RIV_CURV_K = 1.1, RIV_PSM = 36, RIV_SHIFT_MAX = 10, RIV_HMIN = 0.45, /* v1.0.80 最小可見半寬（格）：可見寬 >= 0.9 格（河至少約一格寬仍像河；比潭口 1.04 格略窄 = 只在保護地夾制時才會碰到），避免 1/3 縮放後貼圖斷線 / 與相鄰斷面不重疊 */  RIV_FLAT_DEV = 2.4, RIV_FLAT_SIGMA = 2.5;
 let _riverProt = null; // Uint8Array(gridSize^2)：1 = 受保護（已解鎖且不是山 / 河 / 瀑布 / 海）的格；buildRiverNet 期間有效
 let _riverProtCell = null; // Uint8Array：8x8 格一個旗標（該區有保護格）→ 絕大多數河點不用做法線掃描
 let riverNet = null; // { chains: [rp], byChunk: Map key -> { pieces: [[rp,i0,i1]], decals: [], fronts: [] }, pools: Set }（髒標記 = null，由 invalidateRiverTopology 清掉，下次建分塊時惰性重建）
@@ -1416,28 +1419,42 @@ function clampProtected(rps, rec) { // rec = true：同時把各點的硬上限�
 }
 // v1.0.78：匯流端（junc）若端點落在「另一條河帶」之內（河帶很寬，非併過的節點也常如此）就不淡出（寬度已由 riverWidths 對齊），否則 1.2 格淡出（水池貼圖蓋住端點，不留半透明鈍端）。
 function junctionFades(rps) {
+    // v1.0.80：河變細後兩條等寬臂常「互相認為對方蓋住自己」（舊版依序就地淡出 → 後處理的臂看到的是尚未淡出的 alpha，結果兩臂都不淡出，另一條臂的端點卻已淡出 → 鈍端）。
+    // 改成不動點迭代：所有 junc 端先假設「被蓋住（不淡出）」，逐端用「預測 alpha（含他臂尚未被蓋住的端點淡出）」重判；只會 true → false，直到穩定，最後才一次套用淡出。
     let grid = null; const CS = 8, key = (x, y) => ((x / CS) | 0) * 100000 + ((y / CS) | 0);
-    for (let ci = 0; ci < rps.length; ci++) {
+    const flag = new Map(), ends = []; // flag: ci * 2 + e → 該 junc 端是否被蓋住（不淡出）
+    for (let ci = 0; ci < rps.length; ci++) for (let e = 0; e < 2; e++) if ((e === 0 ? rps[ci].k0 : rps[ci].k1) === 'junc') { ends.push([ci, e]); flag.set(ci * 2 + e, true); }
+    if (!ends.length) return;
+    const fac = (o, oi, j) => { // 他臂在點 j 的預測淡出係數（只算「判定為未蓋住」的 junc 端）
+        let f = 1;
+        for (let e2 = 0; e2 < 2; e2++) if ((e2 === 0 ? o.k0 : o.k1) === 'junc' && flag.get(oi * 2 + e2) === false) f *= sm01(0, 1.2, e2 === 0 ? o.s[j] : o.L - o.s[j]);
+        return f;
+    };
+    const evalEnd = (ci, e) => {
         const rp = rps[ci], n = rp.x.length;
-        for (let e = 0; e < 2; e++) {
-            if ((e === 0 ? rp.k0 : rp.k1) !== 'junc') continue;
-            const ie = e === 0 ? 0 : n - 1, px = rp.x[ie], py = rp.y[ie], hw = RIV_VIS * RIV_HQ * rp.w[ie];
-            let covered = false; // v1.0.79：只認幾何（端點在另一條河帶的半寬內）；河變窄後 thruNodes 旗標的「穿過河」中心線可能離端點超過半寬 → 不能只靠旗標
-            if (!grid) { grid = new Map(); for (let cj = 0; cj < rps.length; cj++) { const o = rps[cj]; if (o.closed) continue; for (let i = 0; i < o.x.length; i++) { if (o.s[i] < 0.5 || o.L - o.s[i] < 0.5 || o.a[i] < 0.9) continue; const k = key(o.x[i], o.y[i]); let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(cj, i); } } }
-            if (!covered) {
-                const cx = (px / CS) | 0, cy = (py / CS) | 0;
-                for (let dx = -1; dx <= 1 && !covered; dx++) for (let dy = -1; dy <= 1 && !covered; dy++) {
-                    const a = grid.get((cx + dx) * 100000 + (cy + dy)); if (!a) continue;
-                    for (let q = 0; q < a.length; q += 2) { if (a[q] === ci) continue; const o = rps[a[q]], j = a[q + 1], ho = RIV_VIS * RIV_HQ * o.w[j]; if (ho >= 0.8 * hw && Math.hypot(o.x[j] - px, o.y[j] - py) < Math.max(0.45, 0.9 * ho)) { covered = true; break; } }
-                }
-            }
-            if (covered && rp.cov && rp.cov[e]) { // 旗標說被幹流蓋住，但保護土地把幹流夾得比這條臂窄很多（< 0.8 倍）→ 臂端會凸出鈍端，改成淡出
-                let near = false, ok = false; const cx = (px / CS) | 0, cy = (py / CS) | 0;
-                for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const a = grid.get((cx + dx) * 100000 + (cy + dy)); if (!a) continue; for (let q = 0; q < a.length; q += 2) { if (a[q] === ci) continue; const o = rps[a[q]], j = a[q + 1]; if (Math.hypot(o.x[j] - px, o.y[j] - py) < 0.9) { near = true; if (RIV_VIS * RIV_HQ * o.w[j] >= 0.8 * hw) ok = true; } } }
-                if (near && !ok) covered = false;
-            }
-            if (!covered) for (let i = 0; i < n; i++) { const d = e === 0 ? rp.s[i] : rp.L - rp.s[i]; if (d < 1.2) rp.a[i] *= sm01(0, 1.2, d); }
+        const ie = e === 0 ? 0 : n - 1, px = rp.x[ie], py = rp.y[ie], hw = RIV_VIS * RIV_HQ * rp.w[ie];
+        let covered = false; // v1.0.79：只認幾何（端點在另一條河帶的半寬內）；河變窄後 thruNodes 旗標的「穿過河」中心線可能離端點超過半寬 → 不能只靠旗標
+        if (!grid) { grid = new Map(); for (let cj = 0; cj < rps.length; cj++) { const o = rps[cj]; if (o.closed) continue; for (let i = 0; i < o.x.length; i++) { if (o.s[i] < 0.5 || o.L - o.s[i] < 0.5 || o.a[i] < 0.9) continue; const k = key(o.x[i], o.y[i]); let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(cj, i); } } }
+        const cx = (px / CS) | 0, cy = (py / CS) | 0;
+        for (let dx = -1; dx <= 1 && !covered; dx++) for (let dy = -1; dy <= 1 && !covered; dy++) {
+            const a = grid.get((cx + dx) * 100000 + (cy + dy)); if (!a) continue;
+            for (let q = 0; q < a.length; q += 2) { if (a[q] === ci) continue; const o = rps[a[q]], j = a[q + 1], ho = RIV_VIS * RIV_HQ * o.w[j]; if (ho >= 0.8 * hw && Math.hypot(o.x[j] - px, o.y[j] - py) < Math.max(0.45, 0.9 * ho) && fac(o, a[q], j) >= 0.9) { covered = true; break; } }
         }
+        if (covered && rp.cov && rp.cov[e]) { // 旗標說被幹流蓋住，但保護土地把幹流夾得比這條臂窄很多（< 0.8 倍）→ 臂端會凸出鈍端，改成淡出
+            let near = false, ok = false;
+            for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const a = grid.get((cx + dx) * 100000 + (cy + dy)); if (!a) continue; for (let q = 0; q < a.length; q += 2) { if (a[q] === ci) continue; const o = rps[a[q]], j = a[q + 1]; if (Math.hypot(o.x[j] - px, o.y[j] - py) < 0.9) { near = true; if (RIV_VIS * RIV_HQ * o.w[j] >= 0.8 * hw) ok = true; } } }
+            if (near && !ok) covered = false;
+        }
+        return covered;
+    };
+    for (let it = 0, ch = true; ch && it < 20; it++) {
+        ch = false;
+        for (const [ci, e] of ends) { const k = ci * 2 + e; if (flag.get(k) && !evalEnd(ci, e)) { flag.set(k, false); ch = true; } }
+    }
+    for (const [ci, e] of ends) {
+        if (flag.get(ci * 2 + e)) continue;
+        const rp = rps[ci], n = rp.x.length;
+        for (let i = 0; i < n; i++) { const d = e === 0 ? rp.s[i] : rp.L - rp.s[i]; if (d < 1.2) rp.a[i] *= sm01(0, 1.2, d); }
     }
 }
 function buildRiverNet() {
@@ -1708,11 +1725,11 @@ function setStripU(lane, t) { // lane = { rope, n, s: Float32Array（沿流向�
 }
 // 每條鏈片段 [i0, i1] 的河面動態層：岸邊泡沫帶（左右）+ 急流白浪帶（左 / 右各一）；每片段 4 條 Rope。寬度 / 透明度隨 g（大河倍率）與 turb（湍流量）；窄處（g≈1）幾乎全透明 → 起始區附近維持原本平靜。
 const LANE_DEFS = [ // v1.0.76 湍流加強：泡沫帶更寬更亮、白浪帶更寬（且小河也有一點）、再加一條中央白浪帶（交錯速度 → 看起來有亂流）
-    { key: 'riv_foam', off: -0.95, hw0: 0.6, hwk: 0.09, base: 0.4, gk: 0.85, tk: 0.5, k: 1 / 6, v: 1.0, W: 256 },
-    { key: 'riv_foam', off: 0.95, hw0: 0.6, hwk: 0.09, base: 0.4, gk: 0.85, tk: 0.5, k: 1 / 6.5, v: 1.2, W: 256 },
-    { key: 'riv_rapids', off: -0.42, hw0: 0.3, hwk: 0.31, base: 0, gk: 1.0, tk: 1, k: 1 / 8, v: 2.6, W: 256 },
-    { key: 'riv_rapids', off: 0.42, hw0: 0.3, hwk: 0.31, base: 0, gk: 1.0, tk: 1, k: 1 / 9, v: 2.2, W: 256 },
-    { key: 'riv_rapids', off: 0.0, hw0: 0.2, hwk: 0.2, base: 0, gk: 0.8, tk: 1, k: 1 / 5.3, v: 3.1, W: 256 }
+    { key: 'riv_foam', off: -0.95, hw0: 0.6 * RIV_THIRD, hwk: 0.09, base: 0.4, gk: 0.85, tk: 0.5, k: 1 / 6, v: 1.0, W: 256 },
+    { key: 'riv_foam', off: 0.95, hw0: 0.6 * RIV_THIRD, hwk: 0.09, base: 0.4, gk: 0.85, tk: 0.5, k: 1 / 6.5, v: 1.2, W: 256 },
+    { key: 'riv_rapids', off: -0.42, hw0: 0.3 * RIV_THIRD, hwk: 0.31, base: 0, gk: 1.0, tk: 1, k: 1 / 8, v: 2.6, W: 256 },
+    { key: 'riv_rapids', off: 0.42, hw0: 0.3 * RIV_THIRD, hwk: 0.31, base: 0, gk: 1.0, tk: 1, k: 1 / 9, v: 2.2, W: 256 },
+    { key: 'riv_rapids', off: 0.0, hw0: 0.2 * RIV_THIRD, hwk: 0.2, base: 0, gk: 0.8, tk: 1, k: 1 / 5.3, v: 3.1, W: 256 }
 ];
 function makeRiverLanes(rp, i0, i1, out, depth, tint, maskOut) { // out: lane 記錄陣列（呼叫端負責銷毀 rope）；回傳 void
     let n = i1 - i0 + 1, dir = (rp.k1 === 'fall' || rp.k0 === 'sea') ? -1 : 1;
@@ -1739,7 +1756,7 @@ function makeRiverLanes(rp, i0, i1, out, depth, tint, maskOut) { // out: lane �
 // v1.0.76（改版）：河道由 lip 起「幾乎正對螢幕上方」（遠離觀眾，朝崖頂後方的森林 / 遠峰）走 UP_LEN 像素，緩蛇行（<= ±16px）；起寬 ≈ 水口寬（半寬 UP_HW0），往遠端收窄到 UP_HW1，末段淡出到森林 / 霧。
 // 每座瀑布：1 條深色「濕岸」帶（比水面寬一圈，tint 變暗）+ 水面河帶（貼圖 u 往 lip 捲動）+ 白浪流紋帶 + 兩側岸石（池化前先建一次的 image）。深度 = 崖壁精靈深度 + 0.002 起（高於崖壁與其後的山；低於前方的山）。
 // 保護：頂點螢幕座標反推回地面格（見 makeRopeMask）→ 落在已解鎖土地 / 起始區 / 建築（含其上方精靈遮蓋範圍）者淡出；包圍盒碰到起始區螢幕外框則深度夾到起始區地面覆蓋層之下。建一次，離開視野只隱藏。
-const WF_LIP = { x: 160, y: 99 }, UP_LEN = 290, UP_N = 22, UP_HW0 = 37 * 2 / 3, UP_HW1 = 14 * 2 / 3, UP_ROCKS = 5;
+const WF_LIP = { x: 160, y: 99 }, UP_LEN = 290, UP_N = 22, UP_HW0 = 37 * 2 / 3 * RIV_THIRD, UP_HW1 = 14 * 2 / 3 * RIV_THIRD, UP_ROCKS = 5;
 const fallUps = new Map(), activeUps = [];
 function destroyUp(e) { e.r1.destroy(); if (e.r2) e.r2.destroy(); if (e.r3) e.r3.destroy(); for (let i = 0; i < e.rocks.length; i++) e.rocks[i].im.destroy(); }
 function bboxDepth(depth, bb) { // 包圍盒碰到起始區螢幕外框 → 深度壓到起始區地面覆蓋層之下（與 bigSpriteDepth 同規則，但用上游河道自己的外框）
@@ -1770,7 +1787,7 @@ function getFallUpstream(key, fx, fy, ne, tint) {
         let t = j / (UP_N - 1), c = cl(t), c2 = cl(Math.min(1, t + 0.02)), c1 = cl(Math.max(0, t - 0.02));
         let tx = c2[0] - c1[0], ty = c2[1] - c1[1], l = Math.hypot(tx, ty) || 1, nx = ty / l, ny = -tx / l, hw = hwAt(t);
         for (let q = 0; q < 3; q++) {
-            let h = q === 0 ? hw : q === 1 ? hw * 0.6 : hw * 1.3 + 7, w = q === 0 ? wv : q === 1 ? wv2 : wv3;
+            let h = q === 0 ? hw : q === 1 ? hw * 0.6 : hw * 1.3 + 7 * RIV_THIRD, w = q === 0 ? wv : q === 1 ? wv2 : wv3;
             w[j * 4] = c[0] + nx * h; w[j * 4 + 1] = c[1] + ny * h; w[j * 4 + 2] = c[0] - nx * h; w[j * 4 + 3] = c[1] - ny * h;
         }
         for (let q = 0; q < 4; q += 2) { let X = wv3[j * 4 + q], Y = wv3[j * 4 + q + 1]; if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; }
@@ -1785,7 +1802,7 @@ function getFallUpstream(key, fx, fy, ne, tint) {
         r1 = makeStripRope('px_terrain', 'riv_strip', wv, UP_N, al, 0, tint);
         if (hasPx(selfRef, 'px_riv_rapids')) r2 = makeStripRope('px_riv_rapids', undefined, wv2, UP_N, al2, 0, tint);
         for (let side = -1; side <= 1; side += 2) for (let i = 0; i < UP_ROCKS; i++) { // 岸石：沿兩岸，離河帶邊緣一點點
-            let t = 0.05 + (i + hash2(i, side + 3, key) * 0.6) * 0.115, c = cl(t), h = hwAt(t) * 1.22 + 6 + hash2(i, side, key + 5) * 6;
+            let t = 0.05 + (i + hash2(i, side + 3, key) * 0.6) * 0.115, c = cl(t), h = hwAt(t) * 1.22 + 6 * RIV_THIRD + hash2(i, side, key + 5) * 6 * RIV_THIRD;
             let c2 = cl(Math.min(1, t + 0.02)), c1 = cl(Math.max(0, t - 0.02)), tx = c2[0] - c1[0], ty = c2[1] - c1[1], l = Math.hypot(tx, ty) || 1;
             let X = c[0] + (ty / l) * h * side, Y = c[1] + (-tx / l) * h * side + 6, k = Math.floor(hash2(i, side, key + 9) * 8), s2 = 1.1 + 0.5 * hash2(i, side, key + 11);
             let im = selfRef.add.image(X - 16 * s2, Y - 26 * s2, 'px_terrain', 'stn' + k).setOrigin(0, 0).setScale(s2).setVisible(false);
@@ -5885,7 +5902,7 @@ function updateRiverFlow(time) {
         let ang = Math.atan2(dy * f.dir, dx * f.dir), im = flowPool[used];
         if (!im) { im = selfRef.add.image(0, 0, crest ? 'px_riv_crest' : 'flow_streak').setDepth(D_STONE + 0.001); flowPool.push(im); }
         let ph = Math.sin(((s % 1.5) / 1.5) * Math.PI), gg = rp.g[j] + (rp.g[j + 1] - rp.g[j]) * t; // 每條在自己的一小段路程內淡入淡出
-        if (crest) im.setPosition(X, Y).setRotation(ang).setScale((0.8 + 0.16 * gg) * (0.8 + 0.4 * ph)).setAlpha(Math.min(1, (0.4 + 0.7 * ph) * (0.45 + 0.55 * sm01(1, 2.5, gg)))).setVisible(true); // 浪脊：大河才明顯，隨寬度放大
+        if (crest) im.setPosition(X, Y).setRotation(ang).setScale((0.8 + 0.16 * gg) * 0.5 * (0.8 + 0.4 * ph)).setAlpha(Math.min(1, (0.4 + 0.7 * ph) * (0.45 + 0.55 * sm01(1, 2.5, gg)))).setVisible(true); // 浪脊：大河才明顯，隨寬度放大
         else im.setPosition(X, Y).setRotation(ang).setScale(1.2 + 0.4 * ph, 1).setAlpha(0.15 + 0.6 * ph).setVisible(true);
         used++;
     }
