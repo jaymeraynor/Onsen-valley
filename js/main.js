@@ -3627,6 +3627,40 @@ function softenCliffBottom(scene) {
         scene.textures.remove('px_wf_cliff'); const nt = scene.textures.addCanvas('px_wf_cliff', cv); if (nt) nt.__soft = true;
     } catch (e) { /* 取不到像素：維持原圖 */ }
 }
+// v1.0.87：瀑布崖壁精靈兩側的森林帶底緣（與谷地草地交界）是兩條等角菱形的筆直斜邊（左：u = K*(row - Y0)，右：鏡像；外加一條深色底座線）→ 螢幕上「山腰的線怎麼那麼直」。
+// 不加新圖：載入時對（已淡出底緣的）貼圖做一次性雜訊侵蝕 + 羽化，只把斜邊外緣一窄帶（水平內縮約 2..26 貼圖像素 ≈ 0.1..1 格）的 alpha 往內收（只減不增 → WF_PROF / coinOcc 遮擋輪廓仍保守）；
+// 內縮量沿邊以 1D 雜訊擺動、再加逐像素抖動（樹梢鋸齒）；潭 / 瀑布 / 崖壁本體不動（只處理 row >= WF_FOOT_Y0 的斜邊帶，潭兩側 14px 內漸減為 0）。做 WF_FOOT_NV 個變體，依 mapSeed + 瀑布格座標確定性挑選。
+const WF_FOOT_NV = 4, WF_FOOT_Y0 = 162.8, WF_FOOT_K = 2.125, WF_FOOT_F = 6;
+function erodeCliffFoot(d, w, h, v) { // d：RGBA 像素（就地修改）；只降 alpha
+    for (let side = 0; side < 2; side++) {
+        const s = 9100 + v * 31 + side * 7, poolEdge = side ? 201 : 118;
+        const rw = []; let lo = 1, hi = 0; // 沿邊內縮雜訊，並依實際範圍拉伸到 0..1（每個變體 / 每側都用滿擺動幅度，不會有「碰巧很平」的邊）
+        for (let y = 150; y < h; y++) { const r = 0.35 * vnoise(y / 30, 0.5, s) + 0.4 * vnoise(y / 12, 2.5, s + 5) + 0.25 * vnoise(y / 5, 3.5, s + 1); rw.push(r); if (y >= 164 && y <= 202) { if (r < lo) lo = r; if (r > hi) hi = r; } }
+        for (let y = 150; y < h; y++) {
+            const raw = Math.min(1, Math.max(0, (rw[y - 150] - lo) / Math.max(1e-6, hi - lo)));
+            const T = 4 + 17 * raw, ky = Math.min(1, Math.max(0, (y - 156) / 14)), u0 = WF_FOOT_K * (y - WF_FOOT_Y0);
+            for (let dx = 0; dx < T + 3.5 + WF_FOOT_F + 2; dx++) {
+                const x = side ? Math.round(w - 1 - (u0 + dx)) : Math.round(u0 + dx); if (x < 0 || x >= w) continue;
+                const kp = Math.min(1, Math.max(0, (side ? x - poolEdge : poolEdge - x) / 14)), k = ky * kp; if (k <= 0) continue;
+                const tn = T * k + (vnoise(x / 4, y / 4, s + 2) - 0.5) * 10 * k + (hash2(Math.floor(x / 2), 0, s + 3) - 0.5) * 4 * k, t = Math.min(1, Math.max(0, (dx - tn) / WF_FOOT_F + 0.5)), f = t * t * (3 - 2 * t);
+                const i = (y * w + x) * 4 + 3; d[i] = Math.round(d[i] * f);
+            }
+        }
+    }
+}
+let _wfFootOk = false;
+function makeCliffFootTextures(scene) { // 建立 px_wf_cliff_f0..f(NV-1)；失敗（取不到像素 / Canvas 不可用）就不建 → wfCliffKey 退回原圖
+    try {
+        if (!hasPx(scene, 'px_wf_cliff') || scene.textures.exists('px_wf_cliff_f0')) return; const src = scene.textures.get('px_wf_cliff').getSourceImage();
+        for (let v = 0; v < WF_FOOT_NV; v++) {
+            const cv = document.createElement('canvas'); cv.width = src.width; cv.height = src.height; const cx = cv.getContext('2d'); cx.drawImage(src, 0, 0);
+            const im = cx.getImageData(0, 0, cv.width, cv.height); erodeCliffFoot(im.data, cv.width, cv.height, v); cx.putImageData(im, 0, 0);
+            if (!scene.textures.addCanvas('px_wf_cliff_f' + v, cv)) throw new Error('addCanvas');
+        }
+        _wfFootOk = true;
+    } catch (e) { for (let v = 0; v < WF_FOOT_NV; v++) { try { if (scene.textures.exists('px_wf_cliff_f' + v)) scene.textures.remove('px_wf_cliff_f' + v); } catch (e2) {} } _wfFootOk = false; }
+}
+function wfCliffKey(x, y) { return _wfFootOk ? 'px_wf_cliff_f' + Math.floor(hash2(x, y, (mapSeed | 0) + 4711) * WF_FOOT_NV) : 'px_wf_cliff'; }
 // 把 Image 縮放到可放入 maxW x maxH（不放大）
 function fitImage(img, maxW, maxH) { img.setScale(Math.min(1, maxW / img.width, maxH / img.height)); return img; }
 function decorPxKey(itemId, lvl) { return itemId === 'fence' ? 'px_fence_lv' + Math.min(3, Math.max(1, lvl || 1)) : 'px_' + itemId; }
@@ -4400,7 +4434,7 @@ function create() {
             }
         }
     }
-    softenCliffBottom(this);
+    softenCliffBottom(this); makeCliffFootTextures(this);
     terrainSeamless = ropeOk && hasPx(this, 'px_wf_cliff') && MT_KEYS.every(k => hasPx(this, 'px_' + k));
     // Canvas 渲染器下 Container 內的 Blitter 繪製不可靠（且 Blitter 本身忽略縮放），改走逐格貼圖退路（可正確縮放）
     if (this.game.renderer.type === Phaser.CANVAS) terrainSeamless = false;
@@ -6674,7 +6708,7 @@ function update(time) {
                         // 潭中心錨在落水點（河軸線上、距格中心 FALL_FOOT 格），緊接河頭；來源山格的山精靈已在 assignMountainSprites 移除，兩側空山格補山。
                         // 深度 x+y+D_FALL：高於來源/兩側山精靈（x+y-1），低於同對角線上的建築/妖怪。
                         // v1.0.75 深度：x+y-BIG_DEPTH_BACK+WF_FRONT_LIFT —— 高於同側（同對角線與前後 3 條對角線內）的大山精靈（否則側鄰山 x+y 會蓋住崖壁/瀑布面），仍低於起始區地面覆蓋層與所有起始區物件、💰。
-                        c.setTexture('px_wf_cliff').setOrigin(0.5, WF_CLIFF_OY).setFlipX(!ne).setPosition(fx, fy).setScale(ART_S * WF_BIG).setDepth(bigSpriteDepth(x + y - BIG_DEPTH_BACK + WF_FRONT_LIFT, fx, fy, WF_EXT.l, WF_EXT.up, WF_EXT.dn)).setVisible(true);
+                        c.setTexture(wfCliffKey(x, y)).setOrigin(0.5, WF_CLIFF_OY).setFlipX(!ne).setPosition(fx, fy).setScale(ART_S * WF_BIG).setDepth(bigSpriteDepth(x + y - BIG_DEPTH_BACK + WF_FRONT_LIFT, fx, fy, WF_EXT.l, WF_EXT.up, WF_EXT.dn)).setVisible(true);
                         if (mapData[y][x].unlocked) c.clearTint(); else c.setTint(0x8c8c8c);
                         // v1.0.76：瀑布上游河道（水口 → 往山裡）+ 潭邊水霧（4 團，池化、無分配）
                         { let tintUp = mapData[y][x].unlocked ? undefined : 0x8c8c8c, e = getFallUpstream(y * gridSize + x, fx, fy, ne, tintUp), ud = bboxDepth(c.depth, e.bb);
