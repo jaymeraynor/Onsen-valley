@@ -673,26 +673,30 @@ function coinCliffList() { // 瀑布崖壁精靈（有來源山者；valley.hide
     for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
         if (mapData[y][x].status !== -4) continue; const ne = y > 0 && mapData[y - 1][x].status === -2, nw = x > 0 && mapData[y][x - 1].status === -2; if (!ne && !nw) continue;
         if (valley && valley.hide && valley.hide.size && valley.hide.has(y * G + x)) continue;
-        out.push([(x - y) * 32 + (ne ? 1 : -1) * VAL_WF.foot * 32, (x + y) * 16 + 16 - VAL_WF.foot * 16, !ne]);
+        out.push([(x - y) * 32 + (ne ? 1 : -1) * VAL_WF.foot * 32, (x + y) * 16 + 16 - VAL_WF.foot * 16, !ne, x, y]); // v1.0.88：第 4、5 項 = 瀑布格 x, y（崖腳碎岩用）
     }
     return out;
 }
 function coinOcc(X, Y) { // 點（相對螢幕座標）蓋住它的大精靈數：山精靈山體（mtCovers）+ 瀑布崖壁輪廓 / 上游河柱；0 = 畫在可見地面。起始地面覆蓋層內的格（畫在山之上）永遠 0
     const G = gridSize, gx = Math.round((X / 32 + (Y - 16) / 16) / 2), gy = Math.round(((Y - 16) / 16 - X / 32) / 2);
     if (gx >= 0 && gy >= 0 && gx < G && gy < G && inStartOverlay(gx, gy)) return 0;
-    let n = 0; const a0 = Math.round(X / 32), b0 = Math.floor(Y / 16);
-    // 山精靈最大延伸：左右 <= 310px + 抖動 5 + 位移 160 → |a| <= 16 格；往上 547 / 往下 233px + 位移 160 → b 在 [b0-27, b0+46]（uncoverTile 的 ±12 / 17..50 窗太小：5x 精靈）
-    for (let b = b0 - 27; b <= b0 + 46; b++) for (let a = a0 - 16 + (((a0 - 16 + b) & 1) ? 1 : 0); a <= a0 + 16; a += 2) {
-        const mx = (a + b) / 2, my = (b - a) / 2; if (mx < 0 || my < 0 || mx >= G || my >= G) continue;
-        const k = my * G + mx, v = mtVar[k]; if (v < 0 || mapData[my][mx].status !== -2) continue;
-        if (mtCovers(mx, my, v, X, Y)) n++;
-    }
+    let n = mtOccCount(X, Y); // v1.0.88：山體部分抽成 mtOccCount（崖腳碎岩也用，不含崖壁輪廓）
     const cl = coinCliffList();
     for (let i = 0; i < cl.length; i++) {
         const c = cl[i], dx = X - c[0], dy = Y - c[1]; if (dx < -420 || dx > 420 || dy < -560 || dy > 40) continue; // 精靈外框（400 / 507 / 33）
         const u = c[2] ? 160 - dx / 2.5 : 160 + dx / 2.5, w = dy / 2.5 + 203;
         if (w >= 0 && w < 216 && u >= 0 && u < 320) { const j = Math.floor(w / 8) * 2; if (WF_PROF[j] >= 0 && u >= WF_PROF[j] && u <= WF_PROF[j + 1] + 1) { n++; continue; } }
         if (Math.abs(dx) <= WF_UPCOL.hw && dy <= -(203 - 99) * 2.5 && dy >= -(203 - 99) * 2.5 - WF_UPCOL.up) n++;
+    }
+    return n;
+}
+function mtOccCount(X, Y) { // 點（相對螢幕座標）落在幾個山精靈的山體內（mtCovers）
+    const G = gridSize; let n = 0; const a0 = Math.round(X / 32), b0 = Math.floor(Y / 16);
+    // 山精靈最大延伸：左右 <= 310px + 抖動 5 + 位移 160 → |a| <= 16 格；往上 547 / 往下 233px + 位移 160 → b 在 [b0-27, b0+46]（uncoverTile 的 ±12 / 17..50 窗太小：5x 精靈）
+    for (let b = b0 - 27; b <= b0 + 46; b++) for (let a = a0 - 16 + (((a0 - 16 + b) & 1) ? 1 : 0); a <= a0 + 16; a += 2) {
+        const mx = (a + b) / 2, my = (b - a) / 2; if (mx < 0 || my < 0 || mx >= G || my >= G) continue;
+        const k = my * G + mx, v = mtVar[k]; if (v < 0 || mapData[my][mx].status !== -2) continue;
+        if (mtCovers(mx, my, v, X, Y)) n++;
     }
     return n;
 }
@@ -3655,12 +3659,205 @@ function makeCliffFootTextures(scene) { // 建立 px_wf_cliff_f0..f(NV-1)；失�
         for (let v = 0; v < WF_FOOT_NV; v++) {
             const cv = document.createElement('canvas'); cv.width = src.width; cv.height = src.height; const cx = cv.getContext('2d'); cx.drawImage(src, 0, 0);
             const im = cx.getImageData(0, 0, cv.width, cv.height); erodeCliffFoot(im.data, cv.width, cv.height, v); cx.putImageData(im, 0, 0);
+            _wfEdge[v] = cliffFootEdge(im.data, cv.width, cv.height); // v1.0.88：侵蝕後的實際崖腳邊緣（崖腳碎岩沿它撒）
             if (!scene.textures.addCanvas('px_wf_cliff_f' + v, cv)) throw new Error('addCanvas');
         }
-        _wfFootOk = true;
-    } catch (e) { for (let v = 0; v < WF_FOOT_NV; v++) { try { if (scene.textures.exists('px_wf_cliff_f' + v)) scene.textures.remove('px_wf_cliff_f' + v); } catch (e2) {} } _wfFootOk = false; }
+        _wfFootOk = true; makeCliffDecorTextures(scene);
+    } catch (e) { _wfEdge = []; for (let v = 0; v < WF_FOOT_NV; v++) { try { if (scene.textures.exists('px_wf_cliff_f' + v)) scene.textures.remove('px_wf_cliff_f' + v); } catch (e2) {} } _wfFootOk = false; }
 }
-function wfCliffKey(x, y) { return _wfFootOk ? 'px_wf_cliff_f' + Math.floor(hash2(x, y, (mapSeed | 0) + 4711) * WF_FOOT_NV) : 'px_wf_cliff'; }
+function wfCliffVar(x, y) { return Math.floor(hash2(x, y, (mapSeed | 0) + 4711) * WF_FOOT_NV); }
+function wfCliffKey(x, y) { return _wfFootOk ? 'px_wf_cliff_f' + wfCliffVar(x, y) : 'px_wf_cliff'; }
+// ---- v1.0.88：崖腳碎岩 + 灌木過渡（Roy：「加上碎岩和灌木過渡」）----
+// 不加新圖：載入時用 canvas 程式畫 9 種碎岩（小 / 中 / 大各 3，多邊形 + 左亮右暗 + 高光 + 深色描邊 + 苔點 + 底部草葉半埋 + 落地陰影，光自左上 → 影往右下，與山精靈 / 岸石一致）
+// 與 6 種灌木，烘成一張材質 px_cliff_decor（幀 r0..r8 / b0..b5）。沿「侵蝕後的實際崖腳邊緣」（makeCliffFootTextures 時由變體 alpha 量出 _wfEdge）往谷地側（沿等角軸 (±32, 16) 每格）撒：
+// 2–5 顆一群 + 零星單顆 + 灌木穿插，離崖腳 t 格（-0.05..1.5）依 t = 1.5*rnd^2.6 偏向崖腳 → 密度往外遞減。候選位置依 mapSeed + 瀑布格確定性生成並快取（cliffDecorCands）；
+// 建塊時（cliffDecorItems）才依現況過濾：腳點周圍 3x3 不得有已解鎖格 / 起始覆蓋層 / 河 / 潭 / 海 / 瀑布 / 沙，不得蓋到可見 💰、山體、別座瀑布崖壁。純裝飾：不進 coinOcc / WF_PROF、不擋點擊。
+// 畫成「每座瀑布一個 Blitter + Container」（深度 = 崖壁精靈 + 0.0005：在崖壁 / 地面之上，山 / 建築 / 人物 / 起始地面覆蓋層之下），登記在分塊 objs → destroyChunk / setChunkVisible 管到。烘焙失敗 → _cdOk = false → 不畫。
+const CD_Y0 = 164, CD_Y1 = 212, CD_UMAX = 108, CD_AX = 96, CD_AY = 104, CD_CW = 192, CD_CH = 128, CD_VROWS = 40, CD_K = 2.125;
+let _wfEdge = [], _cdOk = false, _cdCache = new Map(), _cdHave = false;
+// 幀表（貼圖像素）：岩 r0..r8（小 / 中 / 大各 3）、灌木 b0..b5（小 / 中 / 大各 2，大小差異大）、小卵石 p0..p3、草叢 g0..g3。hw / hh = 世界像素半寬 / 高。
+const CD_DEF = [['r', 0, 54, 32, 3], ['r', 1, 78, 44, 3], ['r', 2, 118, 58, 2], ['b', 0, 70, 46, 2], ['b', 1, 104, 68, 2], ['b', 2, 140, 88, 2], ['p', 0, 16, 10, 1], ['p', 0, 22, 14, 1], ['p', 0, 28, 18, 1], ['p', 0, 34, 22, 1], ['g', 0, 32, 20, 1], ['g', 0, 40, 24, 1], ['g', 0, 48, 28, 1], ['g', 0, 38, 26, 1]];
+function cdFrames() { // [{ n 幀名, k 種類, sc 尺寸級, w, h, hw, hh }]
+    const o = [], cnt = { r: 0, b: 0, p: 0, g: 0 };
+    for (const d of CD_DEF) for (let v = 0; v < d[4]; v++) { const k = d[0]; o.push({ n: k + (cnt[k]++), k: k, sc: d[1], w: d[2], h: d[3], hw: d[2] / 4, hh: d[3] / 2 }); }
+    return o;
+}
+function cliffFootEdge(d, w, h) { // 每列（CD_Y0..CD_Y1）兩側第一個不透明（alpha > 24）欄 → { L: [欄], R: [欄] }（找不到 -1）
+    const L = [], R = [];
+    for (let y = CD_Y0; y <= CD_Y1; y++) {
+        let l = -1, r = -1;
+        for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 24) { l = x; break; }
+        for (let x = w - 1; x >= 0; x--) if (d[(y * w + x) * 4 + 3] > 24) { r = x; break; }
+        L.push(l); R.push(r);
+    }
+    return { L: L, R: R };
+}
+function cdPoly(c, pts, fill) { c.beginPath(); c.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]); c.closePath(); if (fill) { c.fillStyle = fill; c.fill(); } }
+function cdShadow(c, bx, by, w) { // 落地陰影（光自左上 → 影往右下），兩層疊出柔邊
+    c.fillStyle = 'rgba(22,32,14,0.17)'; c.beginPath(); c.ellipse(bx + w * 0.13, by + 2, w * 0.56, w * 0.18, 0, 0, 6.2832); c.fill();
+    c.fillStyle = 'rgba(22,32,14,0.24)'; c.beginPath(); c.ellipse(bx + w * 0.10, by + 1, w * 0.42, w * 0.12, 0, 0, 6.2832); c.fill();
+}
+function cdBlades(c, bx, by, w, n, rnd) { // 細草葉（與草地同色系的小三角）：蓋住底緣一圈 → 半埋在草裡
+    const gs = ['#6f9440', '#8aae4c', '#557a33', '#a2c25c'];
+    for (let i = 0; i < n; i++) { const x = bx + (rnd() - 0.5) * w * 1.1, hh = 4 + rnd() * 7, lean = (rnd() - 0.5) * 5; cdPoly(c, [[x - 1.6, by + 3], [x + lean, by - hh], [x + 1.6, by + 3]], gs[(rnd() * 4) | 0]); }
+}
+function cdTuft(c, bx, by, w, h, rnd) { // 草叢：幾撮向外散開的細草葉，左亮右暗
+    const n = 9 + ((rnd() * 5) | 0), gs = ['#4e7430', '#6f9440', '#8aae4c', '#a8c862'];
+    c.lineCap = 'round'; c.fillStyle = 'rgba(22,32,14,0.14)'; c.beginPath(); c.ellipse(bx + w * 0.1, by + 1, w * 0.34, 3, 0, 0, 6.2832); c.fill();
+    for (let i = 0; i < n; i++) {
+        const a = (i + rnd() * 0.8) / n - 0.5, x0 = bx + a * w * 0.55, hh = h * (0.5 + rnd() * 0.5) * (1 - Math.abs(a) * 0.7), x1 = x0 + a * w * 0.8 + (rnd() - 0.5) * 3;
+        c.strokeStyle = gs[Math.min(3, Math.max(0, Math.floor((0.5 - a) * 3 + rnd() * 1.2)))]; c.lineWidth = 1.5 + rnd() * 0.6;
+        c.beginPath(); c.moveTo(x0, by + 1); c.quadraticCurveTo(x0 + a * 4, by - hh * 0.6, x1, by - hh); c.stroke();
+    }
+}
+function cdRock(c, bx, by, w, h, rnd, pebble) { // 碎岩（pebble = true：小卵石，圓潤、無苔無裂紋）
+    cdShadow(c, bx, by, w);
+    const J = () => (rnd() - 0.5) * (pebble ? 0.1 : 0.14), L = Math.round((rnd() - 0.5) * 14);
+    const sh = (r, g, b) => 'rgb(' + (r + L) + ',' + (g + L) + ',' + (b + L) + ')';
+    const Q = pebble ? [[-0.48, 0], [-0.5, -0.5], [-0.22, -0.92], [0.2, -0.95], [0.5, -0.5], [0.48, 0], [0.2, 0.08], [-0.2, 0.08]] : [[-0.50, 0], [-0.55, -0.30], [-0.34, -0.74], [-0.04, -1.0], [0.30, -0.86], [0.53, -0.40], [0.49, 0], [0.22, 0.07], [-0.22, 0.07]];
+    const P = Q.map(q => [bx + (q[0] + J()) * w, by + (q[1] >= 0 ? q[1] * h : (q[1] + J()) * h)]), R = [bx + (0.04 + J()) * w, by - (0.5 + J() * 0.5) * h];
+    if (pebble) { cdPoly(c, P, sh(128, 124, 98)); cdPoly(c, [P[0], P[1], P[2], P[3], R], sh(172, 164, 130)); cdPoly(c, [P[3], P[4], P[5], P[6], R], sh(94, 92, 78)); }
+    else {
+        cdPoly(c, [P[0], P[1], P[2], P[3], R], sh(172, 164, 130)); // 左面：亮（暖灰，取自山精靈裸岩）
+        cdPoly(c, [P[3], P[4], P[5], P[6], R], sh(88, 86, 74)); // 右面：暗
+        cdPoly(c, [P[0], R, P[6], P[7], P[8]], sh(126, 122, 99)); // 前下面：中
+        c.strokeStyle = 'rgba(214,206,166,0.75)'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(P[1][0], P[1][1]); c.lineTo(P[2][0], P[2][1]); c.lineTo(P[3][0], P[3][1]); c.stroke(); // 高光稜線
+        c.strokeStyle = 'rgba(52,50,42,0.5)'; c.lineWidth = 1.1; c.beginPath(); c.moveTo(R[0], R[1]); c.lineTo(P[2][0] + w * 0.1, P[2][1] + h * 0.25); c.stroke(); // 裂紋
+        if (rnd() < 0.55) cdPoly(c, [[P[2][0] - w * 0.04, P[2][1] + 1], [P[3][0] - w * 0.02, P[3][1] + 1], [P[3][0] + w * 0.14, P[3][1] + h * 0.16], [P[2][0] + w * 0.06, P[2][1] + h * 0.20]], 'rgba(118,142,70,0.9)'); // 苔（山精靈的苔綠）
+    }
+    c.strokeStyle = 'rgba(58,56,46,0.85)'; c.lineWidth = pebble ? 1.2 : 1.6; c.lineJoin = 'round'; cdPoly(c, P, null); c.stroke();
+    cdBlades(c, bx, by, w, pebble ? 3 : 7 + ((w / 12) | 0), rnd);
+}
+function cdBush(c, bx, by, w, h, rnd) { // 低矮灌木丘：許多小葉團疊成不規則輪廓；與草地 / 山精靈苔綠同色系，左上受光、右下暗；描邊 = 本體深一階（不用黑邊）
+    cdShadow(c, bx, by, w);
+    const lobes = [], n = 11 + ((w / 8) | 0) + ((rnd() * 4) | 0);
+    for (let i = 0; i < n; i++) { const a = rnd(), r = Math.pow(rnd(), 0.8), top = 1 - Math.pow(Math.abs(a - 0.5) * 2, 1.7); lobes.push([bx + (a - 0.5) * w * 0.86, by - 3 - r * top * h * 0.7 - h * 0.1, w * (0.10 + rnd() * 0.08), h * (0.15 + rnd() * 0.09), a, (by - 3 - (by - 3 - r * top * h * 0.7 - h * 0.1)) / h]); }
+    lobes.sort((p, q) => p[1] - q[1]); // 後（高）先畫
+    const lerp = (p, q, k) => Math.round(p + (q - p) * k);
+    for (const l of lobes) {
+        const k = Math.min(1, Math.max(0, 0.18 + 0.55 * l[5] + 0.35 * (0.5 - l[4]) + (rnd() - 0.5) * 0.25)); // 越高 / 越靠左越亮
+        const r = lerp(78, 166, k), g = lerp(118, 198, k), b = lerp(50, 86, k);
+        c.fillStyle = 'rgb(' + r + ',' + g + ',' + b + ')'; c.strokeStyle = 'rgb(' + Math.round(r * 0.7) + ',' + Math.round(g * 0.72) + ',' + Math.round(b * 0.7) + ')'; c.lineWidth = 1;
+        c.beginPath(); c.ellipse(l[0], l[1], l[2], l[3], 0, 0, 6.2832); c.fill(); c.stroke();
+        c.fillStyle = 'rgba(176,200,106,' + (0.18 + 0.4 * k).toFixed(2) + ')'; c.beginPath(); c.ellipse(l[0] - l[2] * 0.3, l[1] - l[3] * 0.35, l[2] * 0.42, l[3] * 0.3, 0, 0, 6.2832); c.fill();
+    }
+    c.fillStyle = 'rgba(30,48,26,0.22)'; c.beginPath(); c.ellipse(bx + w * 0.22, by - h * 0.18, w * 0.22, h * 0.14, 0, 0, 6.2832); c.fill(); // 右下暗面
+    cdBlades(c, bx, by, w * 0.95, 8, rnd);
+}
+function makeCliffDecorTextures(scene) { // 失敗（Canvas 不可用 / 加幀失敗）→ 安靜不建：_cdOk = false
+    try {
+        if (scene.textures.exists('px_cliff_decor')) { _cdOk = true; return; }
+        const fr = cdFrames(), cols = 8, cv = document.createElement('canvas'); cv.width = cols * CD_CW; cv.height = Math.ceil(fr.length / cols) * CD_CH; const c = cv.getContext('2d'); if (!c) throw new Error('2d');
+        const tx = scene.textures.addCanvas('px_cliff_decor', cv); if (!tx) throw new Error('addCanvas');
+        for (let i = 0; i < fr.length; i++) {
+            const f = fr[i], ox = (i % cols) * CD_CW, oy = ((i / cols) | 0) * CD_CH, rnd = mulberry32(5003 + i * 131);
+            c.save(); c.beginPath(); c.rect(ox, oy, CD_CW, CD_CH); c.clip();
+            if (f.k === 'r' || f.k === 'p') cdRock(c, ox + CD_AX, oy + CD_AY, f.w, f.h, rnd, f.k === 'p'); else if (f.k === 'b') cdBush(c, ox + CD_AX, oy + CD_AY, f.w, f.h, rnd); else cdTuft(c, ox + CD_AX, oy + CD_AY, f.w, f.h, rnd);
+            c.restore(); tx.add(f.n, 0, ox, oy, CD_CW, CD_CH);
+        }
+        if (typeof tx.refresh === 'function') tx.refresh();
+        _cdOk = true;
+    } catch (e) { _cdOk = false; try { if (scene.textures.exists('px_cliff_decor')) scene.textures.remove('px_cliff_decor'); } catch (e2) {} }
+}
+function cliffDecorCands(x, y, flip, fx, fy) { // 瀑布格 (x,y) 的崖腳碎岩候選（世界座標腳點；依 mapSeed + 格確定性；快取）→ { items: [{ X, Y, f, hw, hh, t, side, gx, gy, key }], keys: Set(擁有分塊) }
+    const ck = (mapSeed | 0) + ':' + x + ',' + y + (flip ? 'f' : ''); let e = _cdCache.get(ck); if (e) return e;
+    e = { items: [], keys: new Set() }; _cdCache.set(ck, e);
+    const E = _wfEdge[wfCliffVar(x, y)]; if (!E) return e;
+    const FR = cdFrames(), N = E.L.length, f = flip ? -1 : 1, out = e.items, byK = {}; for (const q of FR) (byK[q.k] = byK[q.k] || []).push(q);
+    let crowdRef = null;
+    for (let side = 0; side < 2; side++) {
+        const rnd = mulberry32(Math.floor(hash2(x, y, (mapSeed | 0) + 5309 + side * 977) * 4294967296)), sg = ((side === 0) === !flip) ? -1 : 1;
+        const outerR = i => { const u = side ? E.R[i] : E.L[i]; return u < 0 ? NaN : (side ? 319 - u : u); };
+        let o0 = outerR(0); if (!(o0 >= 0)) o0 = Math.max(0, CD_K * (CD_Y0 - 162.8));
+        const outer = i => i >= 0 ? (i < N ? outerR(i) : NaN) : o0 + CD_K * i; // i < 0：沿斜邊往崖壁外端點之外延伸（崖腳過渡淡出到草地，越遠越稀疏）
+        const valid = i => i >= -CD_VROWS && i < N && outer(i) <= CD_UMAX;
+        const add = (i, t, kind, sc) => {
+            i = Math.max(-CD_VROWS, Math.min(N - 1, i)); t = Math.max(-0.2, t); if (!valid(i) || t > 2.0) return;
+            const ut = side ? 319 - outer(i) : outer(i), X = fx + (ut - 160) * 2.5 * f + sg * 32 * t + (rnd() - 0.5) * 6, Y = fy + (CD_Y0 + i - 203) * 2.5 + 16 * t + (rnd() - 0.5) * 4;
+            const L = byK[kind].filter(q => sc < 0 || q.sc === sc), fr = L[Math.floor(rnd() * L.length)]; if (!fr) return;
+            if (crowdRef && crowdRef(X, Y, fr)) return; // 最小間距（不疊成一坨）
+            out.push({ X: X, Y: Y, f: fr.n, hw: fr.hw, hh: fr.hh, t: t, side: side, ext: i < 0 });
+        };
+        const sz = (t, kind) => { const r = rnd(), s = kind === 'r' ? (r < 0.15 ? 2 : (r < 0.5 ? 1 : 0)) : (r < 0.25 ? 2 : (r < 0.65 ? 1 : 0)); return t < 0.5 ? s : (t < 1.1 ? Math.min(s, 1) : 0); }; // 大石少（約 15%）；大件靠崖腳、最外緣只有小件
+        const jit = k => Math.round((rnd() - 0.5) * k);
+        const crowd = (X, Y, fr) => { const big = fr.k === 'r' || fr.k === 'b'; for (const o of out) { const ob = o.f[0] === 'r' || o.f[0] === 'b', m = (big && ob) ? 0.8 : 0.25; if (Math.hypot(o.X - X, (o.Y - Y) * 2) < m * (o.hw + fr.hw)) return true; } return false; }; // 最小間距：岩 / 灌木中心距 >= 0.6 x 半寬和（Y 軸壓扁 2 倍）
+        const add2 = (i, t, kind, sc) => { for (let a = 0; a < 3; a++) { const n0 = out.length; add(i + (a ? jit(6) : 0), t + a * 0.12, kind, sc); if (out.length > n0) return; } };
+        let i = -CD_VROWS + Math.floor(rnd() * 6);
+        while (i < N - 1) {
+            const keep = i >= 0 ? 1 : 1 - (-i) / (CD_VROWS + 6); // 端點之外漸稀
+            if (valid(i) && rnd() < 0.9 * keep) { // 群聚 2–5 件一組，組間留空
+                const tc = 1.6 * Math.pow(rnd(), 2.7) - 0.18, n = Math.max(1, 2 + Math.floor(rnd() * 4) - (tc > 0.9 ? 2 : 0));
+                for (let k = 0; k < n; k++) { const r = rnd(), kind = r < 0.45 ? 'r' : (r < 0.75 ? 'b' : 'g'), tt = tc + (rnd() - 0.5) * 0.5; add2(i + jit(9), tt, kind, kind === 'g' ? -1 : sz(tt, kind)); }
+                for (let k = Math.floor(rnd() * 3); k > 0; k--) add2(i + jit(10), tc + rnd() * 0.5, rnd() < 0.5 ? 'p' : 'g', -1);
+            }
+            i += 3 + Math.floor(rnd() * 4) + (rnd() < 0.2 ? 4 : 0);
+        }
+        for (let k = 0; k < 14; k++) { const ii = Math.floor((rnd() * (N + CD_VROWS)) - CD_VROWS), t = 0.9 + rnd() * 1.1, r = rnd(), kd = r < 0.35 ? 'p' : (r < 0.62 ? 'g' : (r < 0.8 ? 'b' : 'r')); add2(ii, t, kd, (kd === 'r' || kd === 'b') ? 0 : -1); } // 最外緣稀疏小件
+        crowdRef = crowd;
+    }
+    for (let q = out.length - 1; q >= 0; q--) { // 腳點所在格 / 擁有分塊
+        const o = out[q], rx = o.X - offsetX, ry = o.Y - offsetY, gx = Math.round((rx / 32 + (ry - 16) / 16) / 2), gy = Math.round(((ry - 16) / 16 - rx / 32) / 2);
+        if (gx < 0 || gy < 0 || gx >= gridSize || gy >= gridSize) { out.splice(q, 1); continue; }
+        o.gx = gx; o.gy = gy; o.key = ((gy / TCHUNK) | 0) * 1000 + ((gx / TCHUNK) | 0); e.keys.add(o.key);
+    }
+    out.sort((p, q) => p.Y - q.Y);
+    return e;
+}
+const CDW = { OOB: 1, UNL: 2, OVL: 4, WATER: 8, POOL: 16, COIN: 32, CLIFF: 64, MTF: 128, MTT: 256 }; // cliffDecorWhy 的失敗原因位元（診斷 / 測試用）
+function cliffDecorWhy(o, cl, cx0, cy0, all) { // 現況過濾，回傳失敗原因位元（0 = 通過）；all = false 時第一個失敗就回傳
+    const G = gridSize; let m = 0;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const tx = o.gx + dx, ty = o.gy + dy; if (tx < 0 || ty < 0 || tx >= G || ty >= G) { m |= CDW.OOB; if (!all) return m; continue; }
+        const t = mapData[ty][tx], s = t.status, near1 = dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1; 
+        if (!near1) continue; // 解鎖格 / 覆蓋層 / 水 / 潭都只看腳點 3x3（外框 <= 1 格）；買地時 invalidateTerrainAt 會重建 3 格內有裝飾的分塊重新過濾
+        if (t.unlocked) m |= CDW.UNL; if (inStartOverlay(tx, ty)) m |= CDW.OVL;
+        if (s <= -3) m |= CDW.WATER; if (riverNet && riverNet.pools.has(ty * G + tx)) m |= CDW.POOL;
+        if (m && !all) return m;
+    }
+    for (let ty = o.gy - 3; ty <= o.gy + 3; ty++) for (let tx = o.gx - 3; tx <= o.gx + 3; tx++) { // 可見 💰（標記在腳點上方）：外框 + 邊距內不放
+        if (!coinEligible(tx, ty)) continue; const c = coinOf(tx, ty); if (c.hide) continue;
+        if (Math.abs(c.X + offsetX - o.X) < o.hw + 14 && c.Y + offsetY > o.Y - 2 * o.hh - 14 && c.Y + offsetY < o.Y + 14) m |= CDW.COIN;
+    }
+    if (m && !all) return m;
+    const rx = o.X - offsetX, ry = o.Y - offsetY;
+    for (let i = 0; i < cl.length; i++) { // 別座瀑布的崖壁輪廓（自己的崖壁不算：腳點本來就貼著侵蝕後的邊緣）
+        const c = cl[i]; if (c[3] === cx0 && c[4] === cy0) continue;
+        const dx = rx - c[0], dy = ry - c[1]; if (dx < -420 || dx > 420 || dy < -560 || dy > 40) continue;
+        const u = c[2] ? 160 - dx / 2.5 : 160 + dx / 2.5, w = dy / 2.5 + 203;
+        if (w >= 0 && w < 216 && u >= 0 && u < 320) { const j = Math.floor(w / 8) * 2; if (WF_PROF[j] >= 0 && u >= WF_PROF[j] && u <= WF_PROF[j + 1] + 1) m |= CDW.CLIFF; }
+    }
+    if (m && !all) return m;
+    if (mtOccCount(rx, ry) > 0) m |= CDW.MTF; // 山體只看腳點 + 左右各 0.5 半寬（外框頂端壓在山體邊緣可接受：深度上山精靈較高者本來就蓋住裝飾）
+    if ((all || !m) && (mtOccCount(rx - o.hw * 0.5, ry) > 0 || mtOccCount(rx + o.hw * 0.5, ry) > 0)) m |= CDW.MTT;
+    return m;
+}
+function cliffDecorOk(o, cl, cx0, cy0) { return cliffDecorWhy(o, cl, cx0, cy0, false) === 0; }
+function cliffDecorItems(cx, cy) { // 分塊 (cx, cy) 擁有的崖腳裝飾：[{ x, y（瀑布格）, list, dep, tint }]
+    const out = [], key = cy * 1000 + cx; if (!_cdOk || !_wfFootOk) return out; const cl = coinCliffList();
+    for (let i = 0; i < cl.length; i++) {
+        const c = cl[i], e = cliffDecorCands(c[3], c[4], c[2], offsetX + c[0], offsetY + c[1]); if (!e.keys.has(key)) continue;
+        const list = []; for (const o of e.items) if (o.key === key && cliffDecorOk(o, cl, c[3], c[4])) list.push(o);
+        if (list.length) out.push({ x: c[3], y: c[4], list: list, dep: cliffPlacement(c[3], c[4]).depth + 0.0005, tint: mapData[c[4]][c[3]].unlocked ? -1 : 0x8c8c8c });
+    }
+    return out;
+}
+function cliffDecorOwners(x, y) { // 瀑布格 (x,y) 的崖腳裝飾由哪些分塊擁有（買下瀑布格 → 色調改變，這些分塊要重建）
+    const cl = coinCliffList(), r = []; if (!_cdOk) return r;
+    for (let i = 0; i < cl.length; i++) if (cl[i][3] === x && cl[i][4] === y) { for (const k of cliffDecorCands(x, y, cl[i][2], offsetX + cl[i][0], offsetY + cl[i][1]).keys) r.push(k); }
+    return r;
+}
+function buildCliffDecor(cx, cy, made) { // 建立並登記到 made；失敗安靜退回（不畫）。回傳是否畫了任何裝飾
+    let any = false;
+    try {
+        const gs = cliffDecorItems(cx, cy);
+        for (let g = 0; g < gs.length; g++) {
+            const bl = selfRef.add.blitter(0, 0, 'px_cliff_decor'), ct = selfRef.add.container(0, 0, [bl]).setScale(ART_S).setDepth(gs[g].dep); made.push(ct);
+            for (const o of gs[g].list) { const bob = bl.create(Math.round(o.X * ART_RES) - CD_AX, Math.round(o.Y * ART_RES) - CD_AY, o.f); if (gs[g].tint >= 0 && bob && bob.setTint) bob.setTint(gs[g].tint); }
+            any = true;
+        }
+    } catch (e) { /* 取不到 / 建立失敗：這個分塊不畫裝飾（已建物件都已在 made） */ }
+    if (any) _cdHave = true; return any;
+}
 // 把 Image 縮放到可放入 maxW x maxH（不放大）
 function fitImage(img, maxW, maxH) { img.setScale(Math.min(1, maxW / img.width, maxH / img.height)); return img; }
 function decorPxKey(itemId, lvl) { return itemId === 'fence' ? 'px_fence_lv' + Math.min(3, Math.max(1, lvl || 1)) : 'px_' + itemId; }
@@ -6388,7 +6585,8 @@ function buildTerrainChunkInner(cx, cy, made) {
         for (let i = 0; i < decals.length; i++) { let im = selfRef.add.image(decals[i][2], decals[i][3], 'px_terrain', decals[i][1]).setOrigin(0, 0).setScale(ART_S).setDepth(stoneDepth(decals[i][0])); sc.push(im); made.push(im); }
     }
     if (masks.length) { let occ = buildOccSet(); for (let i = 0; i < masks.length; i++) applyRopeMask(masks[i], occ); }
-    return { bl: ct, rl: rct, sl: sct, fg, ofg, glint, ropes, lanes, sc, masks, objs: made, vis: false }; // bl / rl 欄位存放包住 Blitter 的 Container
+    const cd = buildCliffDecor(cx, cy, made); // v1.0.88：崖腳碎岩 + 灌木（登記在 made）
+    return { bl: ct, rl: rct, sl: sct, fg, ofg, glint, ropes, lanes, sc, masks, objs: made, vis: false, cd }; // bl / rl 欄位存放包住 Blitter 的 Container
 }
 // 讓包含 (x,y) 及其 8 鄰格的地面分塊失效，下一幀重建（雙格 (x-1..x, y-1..y) 的擁有者分塊必在其中；河流網絡只在載入/覆寫時重算）
 // v1.0.84：分塊擁有的「全部」顯示物件都登記在 ch.objs（= made：含 ofg 覆蓋層霧、起始區岸緣 Graphics 等），銷毀 / 顯隱一律走 objs，避免漏掉物件而在場上層層疊加（黑色鋸齒地塊）。
@@ -6407,7 +6605,7 @@ function setChunkVisible(ch, v) {
 function invalidateRiverTopology() {
     for (let ch of terrainChunks.values()) destroyChunk(ch);
     terrainChunks.clear(); terrainVisible.length = 0;
-    riverNet = null; // 河流網絡髒標記：下次建分塊時惰性重建
+    _cdCache.clear(); riverNet = null; // 河流網絡髒標記：下次建分塊時惰性重建
     terrainViewKey = ''; terrainSelKey = ''; tileViewDirty = true; terrainEpoch++;
 }
 function invalidateAllTerrain() { invalidateRiverTopology(); }
@@ -6438,6 +6636,11 @@ function invalidateRiverNear(x, y) {
     terrainViewKey = ''; terrainSelKey = ''; tileViewDirty = true; terrainEpoch++;
 }
 function invalidateTerrainAt(x, y) {
+    if (_cdHave) { // v1.0.88：崖腳裝飾依「腳點周圍 5x5 無解鎖格 / 💰」過濾 → 5x5 以外 3 格內有裝飾的分塊也重建；買下瀑布格 → 該瀑布裝飾所有擁有分塊重建（色調）
+        let ks = new Set(); for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { let nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= gridSize || ny >= gridSize) continue; ks.add(((ny / TCHUNK) | 0) * 1000 + ((nx / TCHUNK) | 0)); }
+        if (mapData[y] && mapData[y][x] && mapData[y][x].status === -4) for (const k of cliffDecorOwners(x, y)) ks.add(k);
+        for (const k of ks) { let ch = terrainChunks.get(k); if (ch && ch.cd) { destroyChunk(ch); terrainChunks.delete(k); let vi = terrainVisible.indexOf(ch); if (vi >= 0) terrainVisible.splice(vi, 1); } }
+    }
     for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
             let nx = x + dx, ny = y + dy;
