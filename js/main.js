@@ -14,6 +14,7 @@ let selfRef, spawnTimerEvent, nightOverlay;
 const SOAK_MS_BASE = 20000, SOAK_MS_JITTER = 3000, WALK_SEC_EST = 2;
 const GUEST_YIELD_MULT = (SOAK_MS_BASE / 1000 + WALK_SEC_EST) / 10;
 let isBuildMode = true; // global so HTML UI can read it
+let poolPlacing = false; // v1.0.86：教學後點一下可建空格 → 進入「放置新溫泉」預覽（再點確認建造；Esc/右鍵/取消鈕/點別處取消）。不存檔
 let isMoveMode = false; // v1.0.66：搬移模式（與建造/拆除互斥；由 refreshBuildBtn / GameAPI 使用）
 let activeShopItem = null, timeMode = 'auto', activeExpedition = null;
 let ownedYokais = [];
@@ -4438,8 +4439,9 @@ function create() {
     uiMode.on('pointerdown', () => {
         if(!isGameLoaded) return;
         if (isMoveMode) { exitMoveMode(); isBuildMode = true; } // v1.0.66：離開搬移 → 明確回到建造/升級模式（不切換，避免掉進拆除）
+        else if (poolPlacing || activeShopItem) { /* v1.0.86：放置中按建造鈕 = 只取消，不切到拆除 */ }
         else isBuildMode = !isBuildMode;
-        activeShopItem = null;
+        activeShopItem = null; setPoolPlacing(false);
         hShow('hud-cancel', false);
         updateUI();
     });
@@ -5037,7 +5039,26 @@ function create() {
     // ===== v1.0.66：保留佔地虛線外框 + 搬移模式 =====
     let held = null;                         // 搬移中「拿起」的物件：{ kind:'pool'|'decor', obj, ox, oy（原位）, cx, cy（目前顯示格）, valid }
     let hoverTile = { x: -1, y: -1 };
-    let reserveKey = '';
+    let poolPlacingTouch = false;
+    function setPoolPlacing(v, touch) {
+        v = !!v;
+        if (v === poolPlacing) return;
+        poolPlacing = v; reserveKey = '';
+        if (v) poolPlacingTouch = !!touch;
+        else { if (poolPlacingTouch) { hoverTile = { x: -1, y: -1 }; if (cursor) cursor.setVisible(false); } poolPlacingTouch = false; if (!activeShopItem) hShow('hud-cancel', false); }
+    }
+    // Esc / 右鍵：取消放置中的商品 / 新溫泉；搬移拿起中 = ✕
+    function cancelPlacementAll() {
+        let did = false;
+        if (activeShopItem) { activeShopItem = null; did = true; }
+        if (poolPlacing) { setPoolPlacing(false); did = true; }
+        if (isMoveMode && held) { cancelHeld(); did = true; }
+        if (did) { hShow('hud-cancel', false); updateUI(); }
+        return did;
+    }
+    selfRef.cancelPlacementAll = cancelPlacementAll; // v1.0.86：HTML 彈窗（召喚/登入獎勵/離線收益）開啟時取消放置預覽
+    const htmlModalOpen = () => ['gacha-modal', 'login-modal', 'offline-modal'].some(id => { let e = document.getElementById(id); return !!e && e.style.display !== 'none' && e.style.display !== ''; });
+    let reserveKey = '', cancelShown = false;
     const reserveGfx = selfRef.add.graphics().setDepth(1590); // 全部外框共用一個 Graphics；只在狀態改變時重畫
     function tileCorners(gx, gy, k) { // 該格菱形四角（略為內縮 k），頂點在 sy、中心在 sy+16
         let sx = offsetX + (gx - gy) * halfWidth, sy = offsetY + (gx + gy) * halfHeight + 16, hw = halfWidth * k, hh = 16 * k;
@@ -5071,7 +5092,7 @@ function create() {
         let h = hoverTile;
         if (h.x < 0 || h.y < 0 || h.x >= gridSize || h.y >= gridSize) return null;
         if (activeShopItem) return { fp: [{ x: h.x, y: h.y }], valid: placementValid(h.x, h.y, 'decor', null, activeShopItem) };
-        if (isBuildMode && !isMoveMode) return newPoolCandidateAt(h);
+        if (isBuildMode && !isMoveMode && poolPlacing) return newPoolCandidateAt(h);
         return null;
     }
     // 建造模式游標下「可新建溫泉的空格」→ 候選；否則 null（O(pools+decors)，每幀可呼叫）
@@ -5085,7 +5106,9 @@ function create() {
     selfRef.refreshReserveGfx = function() {
         let inMap = hoverTile.x >= 0 && hoverTile.y >= 0 && hoverTile.x < gridSize && hoverTile.y < gridSize;
         let active = isGameLoaded && tutorialStep >= 5;
-        let buildHover = active && !held && !activeShopItem && isBuildMode && !isMoveMode && inMap && !!newPoolCandidateAt(hoverTile); // 建造模式游標在可新建溫泉的空格
+        if (poolPlacing && (!active || held || activeShopItem || !isBuildMode || isMoveMode || anyPanelOpen() || htmlModalOpen())) setPoolPlacing(false); // 任何其他狀態/面板開啟 → 取消放置新溫泉
+        let wantCancel = !!(activeShopItem || poolPlacing); if (wantCancel !== cancelShown) { cancelShown = wantCancel; hShow('hud-cancel', wantCancel); }
+        let buildHover = active && poolPlacing && !held && !activeShopItem && isBuildMode && !isMoveMode && inMap && !!newPoolCandidateAt(hoverTile); // 建造模式游標在可新建溫泉的空格
         let show = active && (!!held || !!activeShopItem || buildHover); // 搬移已拿起 / 放置商品 / 建造游標在空格；其餘（含拆除、搬移未拿起）不顯示
         let curShow = show && (buildHover || (inMap && (!!held || !!activeShopItem)));
         if (cursor) { if (curShow) { cursor.setPosition(offsetX + (hoverTile.x - hoverTile.y) * halfWidth, offsetY + (hoverTile.x + hoverTile.y) * halfHeight - 16); if (!cursor.visible) cursor.setVisible(true); } else if (cursor.visible) cursor.setVisible(false); }
@@ -5235,6 +5258,7 @@ function create() {
     this.input.on('pointerdown', (p) => {
         if(!isGameLoaded) return;
         worldPresses.delete(p.id);
+        if (p.rightButtonDown && p.rightButtonDown()) { if (!anyPanelOpen()) cancelPlacementAll(); return; } // v1.0.86：右鍵 = 取消放置（不觸發建造/升級/買地）
         if (panelPointers.has(p.id) && panelPointers.get(p.id) === p.downTime) return; // 從面板按鈕開始的手勢
         panelPointers.delete(p.id);
         if (anyPanelOpen()) { panelPointers.set(p.id, p.downTime); return; } // 從面板（暗幕）開始的手勢
@@ -5278,6 +5302,13 @@ function create() {
 
     const isTouchPtr = (p) => !!p && (p.wasTouch === true || p.pointerType === 'touch');
     const clearHover = () => { hoverTile = { x: -1, y: -1 }; if (cursor) cursor.setVisible(false); };
+    if (selfRef.game.canvas) selfRef.game.canvas.addEventListener('contextmenu', ev => ev.preventDefault());
+    document.addEventListener('keydown', ev => {
+        if (ev.key !== 'Escape' || !isGameLoaded || ev.defaultPrevented) return;
+        let a = document.activeElement; if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable)) return;
+        if (anyPanelOpen()) return; // 面板開著：Esc 不搶
+        cancelPlacementAll();
+    });
     this.input.on('pointerupoutside', (p) => { worldPresses.delete(p.id); if (isTouchPtr(p)) clearHover(); });
     this.input.on('gameout', () => { worldPresses.clear(); pinchStartDist = -1; lastPanX = -1; lastPanY = -1; clearHover(); });
     this.input.on('pointercancel', (p) => { if (isTouchPtr(p)) clearHover(); });
@@ -5290,7 +5321,7 @@ function create() {
     });
 
     this.input.on('pointerup', function (p) {
-        if (isTouchPtr(p)) clearHover(); // 觸控放開後不殘留游標/候選框（held 的候選框靠 held，不受影響）
+        if (isTouchPtr(p) && !poolPlacing) clearHover(); // 觸控放開後不殘留游標/候選框（held 的候選框靠 held，不受影響）
         if(!isGameLoaded) return;
         pinchStartDist = -1; lastDragGrid = { x: -1, y: -1 }; lastPanX = -1; lastPanY = -1;
         let accepted = worldPresses.delete(p.id);
@@ -5335,7 +5366,17 @@ function create() {
         if (exactPool) { clickGx = exactPool.gridX; clickGy = exactPool.gridY; }
         if (!isMoveMode) { let ch = coinHit(p.worldX, p.worldY, 16); if (ch) { clickGx = ch[0]; clickGy = ch[1]; exactPool = null; } } // v1.0.85：點到搬離格上的 💰 = 買「它的格」（不是底下已解鎖的格）
 
-        if (clickGx < 0 || clickGx >= gridSize || clickGy < 0 || clickGy >= gridSize) return;
+        let inMapTap = clickGx >= 0 && clickGx < gridSize && clickGy >= 0 && clickGy < gridSize;
+        // v1.0.86：教學後建造模式 — 第一下點可建空格只進入預覽（不扣錢），再點才建；點別處 = 取消預覽並照原行為處理
+        if (inMapTap && isBuildMode && !isMoveMode && tutorialStep >= 5 && !exactPool && newPoolCandidateAt({ x: clickGx, y: clickGy })) {
+            if (!poolPlacing) {
+                setPoolPlacing(true, isTouchPtr(p)); hoverTile = { x: clickGx, y: clickGy };
+                showFloatingText(p.worldX, p.worldY, t('toastTapAgain'), '#ffeaa7');
+                return;
+            }
+            hoverTile = { x: clickGx, y: clickGy };
+        } else if (poolPlacing) setPoolPlacing(false);
+        if (!inMapTap) return;
         if (isMoveMode) { handleMovePick(clickGx, clickGy, exactPool); return; } // v1.0.66：搬移模式只拿起物件，不觸發建造/升級/拆除/擴地
         let tile = mapData[clickGy][clickGx]; let sx = offsetX + (clickGx - clickGy) * halfWidth, sy = offsetY + (clickGx + clickGy) * halfHeight;
 
@@ -5424,7 +5465,7 @@ function create() {
                     let pFill = selfRef.add.rectangle(sx-20, sy+35, 0, 6, 0x55efc4).setOrigin(0, 0.5).setDepth(1001);
                     let lvlTxt = selfRef.add.text(sx, sy + LVL_LABEL_Y, t('poolLv', 1), LVL_LABEL_STYLE).setOrigin(0.5).setDepth(clickGx+clickGy + LVL_LABEL_DEPTH).setVisible(false);
                     pools.push({ gridX: clickGx, gridY: clickGy, screenX: sx, screenY: sy, depthLevel: clickGx+clickGy, occupants: 0, reserved: 0, maxOccupants: getCapacity(1), level: 1, state: 'building', buildEndTime: endTime, totalBuildTime: buildDuration, graphics: poolGraphics, barBg: pBar, barFill: pFill, lvlText: lvlTxt });
-                    startConstructionFx(pools[pools.length - 1]); invalidateRoutes();
+                    startConstructionFx(pools[pools.length - 1]); invalidateRoutes(); setPoolPlacing(false);
                     showFloatingText(p.worldX, p.worldY, t('toastBuilding'), '#f39c12');
                 } else {
                     if (targetPool.occupants > 0 || targetPool.reserved > 0) { targetPool.state = 'waiting_upgrade'; targetPool.nextLevel = nextLevel; showFloatingText(p.worldX, p.worldY, t('toastUpgradeQueued'), '#f1c40f');
@@ -5949,6 +5990,7 @@ function create() {
         set('offline-modal-title', t('offlineTitle')); set('offline-away-lbl', t('offlineAway')); set('offline-earned-lbl', t('offlineEarned')); set('offline-ok-btn', t('offlineOk'));
         set('offline-away', t('durHM', Math.floor(sec / 3600), Math.floor((sec % 3600) / 60)));
         set('offline-earned', earned);
+        if (selfRef.cancelPlacementAll) selfRef.cancelPlacementAll();
         document.getElementById('offline-modal').style.display = 'flex';
     }
 
@@ -5985,6 +6027,7 @@ function create() {
         document.getElementById('login-claim-btn').textContent = t('loginClaim');
         document.getElementById('login-modal-title').textContent = t('loginTitle');
         hText('login-streak-lbl', t('loginStreak')); hText('login-days-lbl', t('loginDays')); hText('login-today-lbl', t('loginToday'));
+        if (selfRef.cancelPlacementAll) selfRef.cancelPlacementAll();
         el.style.display = 'flex';
     }
 
@@ -6053,7 +6096,7 @@ function create() {
         openFriend:   () => btnFriend.emit('pointerdown'),
         toggleTime:   () => btnTimeToggle.emit('pointerdown'),
         topup:        () => { if (!DEBUG_MODE || !isGameLoaded) return; premiumCoin += 50; updateUI(); showFloatingText(selfRef.scale.width/2, 80, '+50 💎', '#81ecec', '18px', true); },
-        cancelBuild:  () => { if (!isGameLoaded) return; activeShopItem = null; hShow('hud-cancel', false); updateUI(); },
+        cancelBuild:  () => { if (!isGameLoaded) return; activeShopItem = null; setPoolPlacing(false); hShow('hud-cancel', false); updateUI(); },
         openExped:    () => doExpedAction(),
         toggleMove:   () => { if (!isGameLoaded || tutorialStep < 5) return; if (isMoveMode) exitMoveMode(); else enterMoveMode(); updateUI(); },
         moveConfirm:  () => commitHeld(),
@@ -6099,6 +6142,7 @@ function create() {
             document.getElementById('gacha-btn-ten').textContent = t('gachaTen');
             document.getElementById('gacha-btn-close').textContent = t('gachaClose');
             document.getElementById('gacha-pity-label').textContent = t('gachaPityLabel');
+            if (selfRef.cancelPlacementAll) selfRef.cancelPlacementAll();
             document.getElementById('gacha-modal').style.display = 'flex';
         },
         closeGacha: () => { document.getElementById('gacha-modal').style.display = 'none'; },
