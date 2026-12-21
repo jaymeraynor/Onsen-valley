@@ -4981,22 +4981,30 @@ function create() {
         let h = hoverTile;
         if (h.x < 0 || h.y < 0 || h.x >= gridSize || h.y >= gridSize) return null;
         if (activeShopItem) return { fp: [{ x: h.x, y: h.y }], valid: placementValid(h.x, h.y, 'decor', null, activeShopItem) };
-        if (isBuildMode && !isMoveMode) {
-            let tl = mapData[h.y][h.x];
-            if (!tl.unlocked || tl.status !== 0 || pools.some(q => q.gridX === h.x && q.gridY === h.y) || decors.some(d => d.gx === h.x && d.gy === h.y)) return null;
-            return { fp: poolReservedFootprint(h.x, h.y), valid: poolSpaceOk(h.x, h.y, 1, null), center: { x: h.x, y: h.y } };
-        }
+        if (isBuildMode && !isMoveMode) return newPoolCandidateAt(h);
         return null;
+    }
+    // 建造模式游標下「可新建溫泉的空格」→ 候選；否則 null（O(pools+decors)，每幀可呼叫）
+    function newPoolCandidateAt(h) {
+        if (h.x < 0 || h.y < 0 || h.x >= gridSize || h.y >= gridSize) return null;
+        let tl = mapData[h.y][h.x];
+        if (!tl.unlocked || tl.status !== 0 || pools.some(q => q.gridX === h.x && q.gridY === h.y) || decors.some(d => d.gx === h.x && d.gy === h.y)) return null;
+        return { fp: poolReservedFootprint(h.x, h.y), valid: poolSpaceOk(h.x, h.y, 1, null), center: { x: h.x, y: h.y } };
     }
     // 每幀呼叫（update）：只有模式/游標格/拿起的位置/池與裝飾數量或位置改變時才重畫
     selfRef.refreshReserveGfx = function() {
-        let show = isGameLoaded && tutorialStep >= 5 && (isBuildMode || isMoveMode || !!activeShopItem);
+        let inMap = hoverTile.x >= 0 && hoverTile.y >= 0 && hoverTile.x < gridSize && hoverTile.y < gridSize;
+        let active = isGameLoaded && tutorialStep >= 5;
+        let buildHover = active && !held && !activeShopItem && isBuildMode && !isMoveMode && inMap && !!newPoolCandidateAt(hoverTile); // 建造模式游標在可新建溫泉的空格
+        let show = active && (!!held || !!activeShopItem || buildHover); // 搬移已拿起 / 放置商品 / 建造游標在空格；其餘（含拆除、搬移未拿起）不顯示
+        let curShow = show && (buildHover || (inMap && (!!held || !!activeShopItem)));
+        if (cursor) { if (curShow) { cursor.setPosition(offsetX + (hoverTile.x - hoverTile.y) * halfWidth, offsetY + (hoverTile.x + hoverTile.y) * halfHeight - 16); if (!cursor.visible) cursor.setVisible(true); } else if (cursor.visible) cursor.setVisible(false); }
         let key = 'off';
         if (show) {
             let hsh = pools.length * 7 + decors.length;
             for (let i = 0; i < pools.length; i++) hsh = (hsh * 31 + pools[i].gridX * 1009 + pools[i].gridY) | 0;
             for (let i = 0; i < decors.length; i++) hsh = (hsh * 31 + decors[i].gx * 1013 + decors[i].gy) | 0;
-            key = [isMoveMode ? 1 : 0, isBuildMode ? 1 : 0, activeShopItem ? activeShopItem.id : '', hoverTile.x, hoverTile.y, held ? held.cx + ',' + held.cy + ',' + held.kind : '', hsh].join('|');
+            key = [isMoveMode ? 1 : 0, isBuildMode ? 1 : 0, buildHover ? 1 : 0, activeShopItem ? activeShopItem.id : '', hoverTile.x, hoverTile.y, held ? held.cx + ',' + held.cy + ',' + held.kind : '', hsh].join('|');
         }
         if (key === reserveKey) return;
         reserveKey = key; reserveGfx.clear();
@@ -5154,7 +5162,7 @@ function create() {
         let isoX = (p.worldX - offsetX) / halfWidth, isoY = (p.worldY - offsetY) / halfHeight;
         let gx = Math.floor((isoY + isoX) / 2), gy = Math.floor((isoY - isoX) / 2);
         hoverTile = (gx >= 0 && gx < gridSize && gy >= 0 && gy < gridSize) ? { x: gx, y: gy } : { x: -1, y: -1 };
-        if (gx >= 0 && gx < gridSize && gy >= 0 && gy < gridSize) { cursor.setVisible(true); cursor.setPosition(offsetX + (gx-gy)*halfWidth, offsetY + (gx+gy)*halfHeight - 16); } else { cursor.setVisible(false); }
+        // cursor 的顯示/位置由 refreshReserveGfx 每幀依狀態決定
 
         if (panelPointers.has(p.id)) { if (p.isDown) { lastPanX = -1; lastPanY = -1; return; } panelPointers.delete(p.id); } // 面板手勢：不拖曳地圖
         if (p.isDown && !worldPresses.has(p.id)) { lastPanX = -1; lastPanY = -1; return; } // 被擋下的按壓：不作用於地圖
@@ -5178,8 +5186,11 @@ function create() {
         } else { pinchStartDist = -1; lastPanX = -1; lastPanY = -1; }
     });
 
-    this.input.on('pointerupoutside', (p) => { worldPresses.delete(p.id); });
-    this.input.on('gameout', () => { worldPresses.clear(); pinchStartDist = -1; lastPanX = -1; lastPanY = -1; });
+    const isTouchPtr = (p) => !!p && (p.wasTouch === true || p.pointerType === 'touch');
+    const clearHover = () => { hoverTile = { x: -1, y: -1 }; if (cursor) cursor.setVisible(false); };
+    this.input.on('pointerupoutside', (p) => { worldPresses.delete(p.id); if (isTouchPtr(p)) clearHover(); });
+    this.input.on('gameout', () => { worldPresses.clear(); pinchStartDist = -1; lastPanX = -1; lastPanY = -1; clearHover(); });
+    this.input.on('pointercancel', (p) => { if (isTouchPtr(p)) clearHover(); });
 
     this.input.on('wheel', (pointer, gameObjects, deltaX, deltaY, deltaZ) => {
         if(!isGameLoaded) return;
@@ -5189,6 +5200,7 @@ function create() {
     });
 
     this.input.on('pointerup', function (p) {
+        if (isTouchPtr(p)) clearHover(); // 觸控放開後不殘留游標/候選框（held 的候選框靠 held，不受影響）
         if(!isGameLoaded) return;
         pinchStartDist = -1; lastDragGrid = { x: -1, y: -1 }; lastPanX = -1; lastPanY = -1;
         let accepted = worldPresses.delete(p.id);
