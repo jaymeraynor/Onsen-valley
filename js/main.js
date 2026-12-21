@@ -363,6 +363,7 @@ const WF_EXT = { l: Math.ceil(160 * WF_BIG) + 16, up: Math.ceil(203 / 216 * 108 
 const MT_SCAN_FWD = 5 + 4 * MT_BIG, MT_SCAN_BACK = 2 + 3 * MT_BIG; // 山 / 崖壁掃描範圍（格）：往螢幕下方（山底在視野外、山身在視野內）與上方各多掃幾格
 const MT_ANCHOR = [[101,32],[92,41],[106,60],[88,84],[83,86],[110,47],[106,105],[124,144],[120,146]];
 const MT_TEX = [[202, 82], [184, 87], [212, 113], [175, 128], [166, 128], [221, 102], [212, 158], [248, 206], [239, 206]]; // 山精靈貼圖尺寸（px，與 MT_KEYS 同序）
+let _coinVer = 0, _coinFront = []; // v1.0.85：💰 版本號（買地 / 山精靈 / 地圖變動就 +1 → 標記重算）與可買格（isAdj）清單
 let mtVar = new Int8Array(0); // 每格山圖樣索引；-1 = 只有岩石地面（或非山）
 let terrainSN = 0;
 // 瀑布（-4）必須緊鄰山（東北 x,y-1 或西北 x-1,y）；山被購買/覆寫清掉後降為河流（-3）
@@ -378,7 +379,7 @@ function fixOrphanWaterfalls() {
     }
     if (changed) invalidateRiverTopology(); // -4 → -3 改變河網拓撲（瀑布延伸臂消失）
 }
-function assignMountainSprites(raw, fix) { // raw = true：只做原始分配（不套山谷安全網；carveValley 專用）
+function assignMountainSprites(raw, fix) { _coinVer++; _coinCliffs = null; // raw = true：只做原始分配（不套山谷安全網；carveValley 專用）
     let sN = mapSeed | 0; terrainSN = sN;
     if (mtVar.length !== gridSize * gridSize) mtVar = new Int8Array(gridSize * gridSize);
     mtVar.fill(-1); _mtShift = new Map();
@@ -631,7 +632,7 @@ function applyValleyZone() { // 安全網：仍蓋到山谷道格子中心的山
 }
 // 已解鎖土地（不含地面覆蓋層內者）不得被山精靈蓋住：精靈外框蓋到「已解鎖格中心」者拔掉（只剩岩石地面）。載入後呼叫一次；之後買地 / 擴地走 uncoverTile。
 function uncoverTile(x, y) {
-    if (inStartOverlay(x, y)) return;
+    _coinVer++; if (inStartOverlay(x, y)) return;
     const a = x - y, b = x + y, out = _vr4;
     for (let bb = b - 17; bb <= b + 50; bb++) for (let aa = a - 12; aa <= a + 12; aa++) {
         if (((aa + bb) & 1) !== 0) continue;
@@ -644,6 +645,7 @@ function uncoverTile(x, y) {
     }
 }
 function protectLoadedSprites() {
+    _coinVer++;
     let a0 = 1e9, a1 = -1e9, b0 = 1e9, b1 = -1e9;
     for (let y = 0; y < gridSize; y++) { let row = mapData[y]; for (let x = 0; x < gridSize; x++) if (row[x].unlocked && !inStartOverlay(x, y)) { let a = x - y, b = x + y; if (a < a0) a0 = a; if (a > a1) a1 = a; if (b < b0) b0 = b; if (b > b1) b1 = b; } }
     if (a0 > a1) return;
@@ -655,6 +657,94 @@ function protectLoadedSprites() {
         mtRectRel(mx, my, v, _vr4);
         if (satCount(z, _vr4[0], _vr4[1], _vr4[2], _vr4[3]) > 0) mtVar[k] = -1;
     }
+}
+// ---- v1.0.85：💰 擴地標記不得畫在山 / 瀑布崖壁「身上」（owner：有一些💰跑到山的中間了）----
+// 💰 用固定高深度帶（永遠在山 / 崖壁之上），但可買格常落在 5x 山精靈 / 大崖壁精靈的畫面範圍內 → 標記浮在岩壁 / 崖面中間。
+// 做法：標記預設在格上方 (X, Y) = ((gx-gy)*32, (gx+gy)*16-10)（相對 offsetX / offsetY 的螢幕座標）。落在「大精靈的實體」內（coinOcc）就改放到「朝已解鎖土地方向」最近的可見點；
+// 都找不到就藏起來（格仍可點買）；太近（< COIN_CLUT px）的重疊標記丟掉搬移者；每個 8 方位（以起始中心）只要有可買格就至少留 1 顆。結果以 _coinVer 版本快取（買地 / 山精靈變動才重算）。
+const COIN_DY = -10, COIN_CLUT = 18, COIN_STEPS = [0.5, 1, 1.5, 2, 2.5, 3];
+const WF_PROF = [148, 163, 142, 170, 135, 200, 116, 208, 88, 215, 83, 239, 62, 248, 53, 261, 51, 264, 46, 271, 45, 271, 44, 271, 43, 274, 43, 275, 41, 279, 37, 281, 21, 288, 15, 313, 4, 316, 1, 318, 0, 319, 11, 307, 28, 290, 45, 274, 61, 257, 78, 241, 95, 224]; // wf_cliff.webp（320x216）每 8 列的 [最左, 最右] 不透明欄（alpha > 24；量自貼圖）：崖壁 + 森林山體 + 潭 + 底座 整片（保守，不內縮）
+const WF_UPCOL = { hw: 48, up: 290 + 8 + 12 }; // 崖頂上游河道（getFallUpstream）：水口 (貼圖 160, 99) 往正上方 UP_LEN 290px，半寬含蛇行 ±26 + 河寬；水口 = 崖壁精靈 y - (203 - 99) * 2.5
+let _coinCliffs = null, _coinCache = new Map(), _coinCacheVer = -1, _coinForce = null;
+function coinPos(gx, gy) { return [(gx - gy) * 32, (gx + gy) * 16 + COIN_DY]; }
+function coinCliffList() { // 瀑布崖壁精靈（有來源山者；valley.hide 不畫的除外）：[fx, fy, flip]（相對座標）；mapData / 山精靈重新分配時重建
+    if (_coinCliffs) return _coinCliffs; const out = [], G = gridSize; _coinCliffs = out;
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+        if (mapData[y][x].status !== -4) continue; const ne = y > 0 && mapData[y - 1][x].status === -2, nw = x > 0 && mapData[y][x - 1].status === -2; if (!ne && !nw) continue;
+        if (valley && valley.hide && valley.hide.size && valley.hide.has(y * G + x)) continue;
+        out.push([(x - y) * 32 + (ne ? 1 : -1) * VAL_WF.foot * 32, (x + y) * 16 + 16 - VAL_WF.foot * 16, !ne]);
+    }
+    return out;
+}
+function coinOcc(X, Y) { // 點（相對螢幕座標）蓋住它的大精靈數：山精靈山體（mtCovers）+ 瀑布崖壁輪廓 / 上游河柱；0 = 畫在可見地面。起始地面覆蓋層內的格（畫在山之上）永遠 0
+    const G = gridSize, gx = Math.round((X / 32 + (Y - 16) / 16) / 2), gy = Math.round(((Y - 16) / 16 - X / 32) / 2);
+    if (gx >= 0 && gy >= 0 && gx < G && gy < G && inStartOverlay(gx, gy)) return 0;
+    let n = 0; const a0 = Math.round(X / 32), b0 = Math.floor(Y / 16);
+    // 山精靈最大延伸：左右 <= 310px + 抖動 5 + 位移 160 → |a| <= 16 格；往上 547 / 往下 233px + 位移 160 → b 在 [b0-27, b0+46]（uncoverTile 的 ±12 / 17..50 窗太小：5x 精靈）
+    for (let b = b0 - 27; b <= b0 + 46; b++) for (let a = a0 - 16 + (((a0 - 16 + b) & 1) ? 1 : 0); a <= a0 + 16; a += 2) {
+        const mx = (a + b) / 2, my = (b - a) / 2; if (mx < 0 || my < 0 || mx >= G || my >= G) continue;
+        const k = my * G + mx, v = mtVar[k]; if (v < 0 || mapData[my][mx].status !== -2) continue;
+        if (mtCovers(mx, my, v, X, Y)) n++;
+    }
+    const cl = coinCliffList();
+    for (let i = 0; i < cl.length; i++) {
+        const c = cl[i], dx = X - c[0], dy = Y - c[1]; if (dx < -420 || dx > 420 || dy < -560 || dy > 40) continue; // 精靈外框（400 / 507 / 33）
+        const u = c[2] ? 160 - dx / 2.5 : 160 + dx / 2.5, w = dy / 2.5 + 203;
+        if (w >= 0 && w < 216 && u >= 0 && u < 320) { const j = Math.floor(w / 8) * 2; if (WF_PROF[j] >= 0 && u >= WF_PROF[j] && u <= WF_PROF[j + 1] + 1) { n++; continue; } }
+        if (Math.abs(dx) <= WF_UPCOL.hw && dy <= -(203 - 99) * 2.5 && dy >= -(203 - 99) * 2.5 - WF_UPCOL.up) n++;
+    }
+    return n;
+}
+function coinOccluded(X, Y) { return coinOcc(X, Y) > 0; }
+function coinEligible(x, y) { if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false; const t = mapData[y][x]; return !t.unlocked && t.isAdj; }
+function coinCands(x, y) { // 候選點（由近到遠）：朝每個已解鎖的 4 鄰格方向 0.5..3 格（>= 1 格者必須仍在已解鎖土地上）；方向依鄰格離起始中心近者優先
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]], c = centerGrid, ds = [], out = [];
+    for (const d of dirs) { const nx = x + d[0], ny = y + d[1]; if (nx >= 0 && ny >= 0 && nx < gridSize && ny < gridSize && mapData[ny][nx].unlocked) ds.push([d, (nx - c) * (nx - c) + (ny - c) * (ny - c)]); }
+    ds.sort((p, q) => p[1] - q[1]);
+    for (const s of COIN_STEPS) for (const e of ds) { const gx = x + e[0][0] * s, gy = y + e[0][1] * s; if (s >= 1) { const tx = Math.round(gx), ty = Math.round(gy); if (tx < 0 || ty < 0 || tx >= gridSize || ty >= gridSize || !mapData[ty][tx].unlocked) continue; } out.push(coinPos(gx, gy)); }
+    return out;
+}
+function coinBase(x, y) { // 單格結果（不含去擠 / 方位保底）：{ X, Y, rel, hide, key, p0 }
+    const key = y * gridSize + x; let e = _coinCache.get(key); if (e) return e;
+    const p0 = coinPos(x, y); e = { X: p0[0], Y: p0[1], rel: false, hide: false, key: key, p0: p0 }; _coinCache.set(key, e);
+    if (coinOcc(p0[0], p0[1]) === 0) return e;
+    e.hide = true; const cs = coinCands(x, y);
+    for (let i = 0; i < cs.length; i++) if (coinOcc(cs[i][0], cs[i][1]) === 0) { e.X = cs[i][0]; e.Y = cs[i][1]; e.rel = true; e.hide = false; break; }
+    return e;
+}
+function coinFinal(x, y) { // 去擠：搬移者離別的標記 < COIN_CLUT px 就丟掉（保留沒搬移者 / key 較小者）
+    const b = coinBase(x, y); if (!b.rel || b.fin) return b; b.fin = true;
+    for (let dy = -7; dy <= 7 && !b.hide; dy++) for (let dx = -7; dx <= 7; dx++) {
+        const tx = x + dx, ty = y + dy; if ((dx === 0 && dy === 0) || !coinEligible(tx, ty)) continue;
+        const o = coinBase(tx, ty); if (o.hide) continue;
+        if (o.rel) { if (o.key > b.key || coinFinal(tx, ty).hide) continue; }
+        if (Math.hypot(o.X - b.X, o.Y - b.Y) < COIN_CLUT) { b.hide = true; break; }
+    }
+    return b;
+}
+function coinOctant(x, y) { return Math.min(7, Math.floor((Math.atan2(y - centerGrid, x - centerGrid) + Math.PI) / (Math.PI / 4))); }
+function coinForceMap() { // 方位保底：8 個方位（起始中心）各自有可買格卻 0 顆可見標記 → 強制留 1 顆：離起始最近的格，取遮擋最少的候選點（都一樣多就原位）
+    if (_coinForce) return _coinForce; const f = _coinForce = new Map(), G = gridSize, buckets = [[], [], [], [], [], [], [], []];
+    for (let i = 0; i < _coinFront.length; i++) { const k = _coinFront[i], x = k % G, y = (k - x) / G; if (coinEligible(x, y)) buckets[coinOctant(x, y)].push([k, x, y, (x - centerGrid) * (x - centerGrid) + (y - centerGrid) * (y - centerGrid)]); }
+    for (const bk of buckets) {
+        if (!bk.length) continue; bk.sort((p, q) => p[3] - q[3] || p[0] - q[0]); let ok = false;
+        for (let i = 0; i < bk.length; i++) if (!coinFinal(bk[i][1], bk[i][2]).hide) { ok = true; break; }
+        if (ok) continue;
+        const t = bk[0], x = t[1], y = t[2], p0 = coinPos(x, y), cs = [p0].concat(coinCands(x, y)); let bp = p0, bn = 1e9;
+        for (let i = 0; i < cs.length; i++) { const n = coinOcc(cs[i][0], cs[i][1]); if (n < bn) { bn = n; bp = cs[i]; } }
+        f.set(t[0], { X: bp[0], Y: bp[1], rel: bp !== p0, hide: false, key: t[0], forced: true });
+    }
+    return f;
+}
+function coinOf(x, y) { // 可買格 (x, y) 的 💰：{ X, Y（相對 offsetX / offsetY）, rel（搬離格上）, hide }
+    if (_coinCacheVer !== _coinVer) { _coinCache.clear(); _coinCacheVer = _coinVer; _coinForce = null; }
+    const fm = coinForceMap().get(y * gridSize + x); if (fm) return fm;
+    return coinFinal(x, y);
+}
+function coinHit(wx, wy, r) { // 世界座標 (wx, wy) 在 r px 內的、已搬離格上的 💰 所屬格（點到搬移後的標記要買「它的格」）→ [gx, gy] 或 null
+    let best = null, bd = r * r;
+    for (let i = 0; i < activeSigns.length; i++) { const s = activeSigns[i]; if (!s.visible || s._ck === undefined || s._ck < 0) continue; const d = (s.x - wx) * (s.x - wx) + (s.y - wy) * (s.y - wy); if (d <= bd) { bd = d; best = s._ck; } }
+    return best === null ? null : [best % gridSize, Math.floor(best / gridSize)];
 }
 // ---- v1.0.82：河谷（owner：河像貼在山上懸空 →「山要讓路給河」）----
 // 沿「每一條」河（瀑布出水段、延伸河、匯流支流）的「最終繪製中心線」（buildRiverNet(true)：平滑 + 蜿蜒 + 保護地夾制之後）每 0.5 格取一點，把「離中心線 < 可見半寬 + RV_M0 + RV_M1 * 低頻雜訊 (+ 逐格抖動)」的山格改成低地
@@ -974,14 +1064,14 @@ function markOceanBorders() {
 }
 
 function updateAdjacency() { // v1.0.82：不再每格配置 4 個物件（整張圖 64 萬格，是地圖生成的最大單項）；結果完全相同
-    tileViewDirty = true;
+    tileViewDirty = true; _coinVer++; _coinFront = [];
     const G = gridSize, last = G - 1;
     for (let y = 0; y < G; y++) {
         const row = mapData[y], up = y > 0 ? mapData[y - 1] : null, dn = y < last ? mapData[y + 1] : null;
         for (let x = 0; x < G; x++) {
             const t = row[x]; t.isAdj = false;
             if (t.unlocked) continue; const st = t.status; if (st === -7 || st === -8 || st === -5) continue;
-            if ((up !== null && up[x].unlocked) || (dn !== null && dn[x].unlocked) || (x > 0 && row[x - 1].unlocked) || (x < last && row[x + 1].unlocked)) t.isAdj = true;
+            if ((up !== null && up[x].unlocked) || (dn !== null && dn[x].unlocked) || (x > 0 && row[x - 1].unlocked) || (x < last && row[x + 1].unlocked)) { t.isAdj = true; _coinFront.push(y * G + x); }
         }
     }
 }
@@ -2508,7 +2598,7 @@ function tileCenterScreen(gx, gy) {
 function tutorialExpandTile() {
     let best = null, bk = null, c = centerGrid, R = START_HALF + 3;
     for (let y = c - R; y <= c + R; y++) for (let x = c - R; x <= c + R; x++) {
-        let tl = mapData[y] && mapData[y][x]; if (!tl || tl.unlocked || !tl.isAdj || tl.status !== 0) continue;
+        let tl = mapData[y] && mapData[y][x]; if (!tl || tl.unlocked || !tl.isAdj || tl.status !== 0 || coinOf(x, y).hide) continue; // v1.0.85：只指有可見 💰 的格
         let k = [x + y, Math.abs(x - y)];
         if (!bk || k[0] < bk[0] || (k[0] === bk[0] && k[1] < bk[1])) { bk = k; best = [x, y]; }
     }
@@ -2545,7 +2635,7 @@ function guideCurrent() {
             return { x: null, y: null, icon: '', hintKey: 'guideServePool' };
         }
         case 4: g = tutorialExpandTile(); if (!g) return null;
-            { let [x, y] = tileCenterScreen(g[0], g[1]); return { x, y, icon: '👇', hintKey: 'guideExpand' }; }
+            { let cn = coinOf(g[0], g[1]), [x, y] = cn.hide ? tileCenterScreen(g[0], g[1]) : guideWorldToScreen(offsetX + cn.X, offsetY + cn.Y); /* 手指落在畫面上實際的 💰 位置 */ return { x, y, icon: '👇', hintKey: 'guideExpand' }; }
     }
     return null;
 }
@@ -5243,6 +5333,7 @@ function create() {
             }
         }
         if (exactPool) { clickGx = exactPool.gridX; clickGy = exactPool.gridY; }
+        if (!isMoveMode) { let ch = coinHit(p.worldX, p.worldY, 16); if (ch) { clickGx = ch[0]; clickGy = ch[1]; exactPool = null; } } // v1.0.85：點到搬離格上的 💰 = 買「它的格」（不是底下已解鎖的格）
 
         if (clickGx < 0 || clickGx >= gridSize || clickGy < 0 || clickGy >= gridSize) return;
         if (isMoveMode) { handleMovePick(clickGx, clickGy, exactPool); return; } // v1.0.66：搬移模式只拿起物件，不觸發建造/升級/拆除/擴地
@@ -6599,8 +6690,9 @@ function update(time) {
                 let fog = terrainSeamless ? null : takePooled(fogPool, activeFogs, mk.fog, POOL_CAP.fog);
                 if (fog) { fog.setPosition(sx, sy + halfHeight).setDepth(x+y+0.5).setVisible(true); activeFogs.push(fog); }
                 if (tile.isAdj) {
-                    let sign = takePooled(signPool, activeSigns, mk.sign, POOL_CAP.sign);
-                    if (sign) { sign.setPosition(sx, sy-10).setDepth(D_SIGN_BASE + (x+y)*0.0001) /* v1.0.76：固定高深度帶，永遠在所有山/崖壁之上、HUD(2000)之下 */.setVisible(true); activeSigns.push(sign); }
+                    let cn = coinOf(x, y); // v1.0.85：標記避開山 / 崖壁身上（見 coinOcc）；藏起來的格仍可點買
+                    let sign = cn.hide ? null : takePooled(signPool, activeSigns, mk.sign, POOL_CAP.sign);
+                    if (sign) { sign._ck = cn.rel ? y * gridSize + x : -1; sign.setPosition(offsetX + cn.X, offsetY + cn.Y).setDepth(D_SIGN_BASE + (x+y)*0.0001) /* v1.0.76：固定高深度帶，永遠在所有山/崖壁之上、HUD(2000)之下 */.setVisible(true); activeSigns.push(sign); }
                 }
             }
         }
