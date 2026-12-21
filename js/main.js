@@ -6219,16 +6219,18 @@ function buildTerrainChunkInner(cx, cy, made) {
         for (let i = 0; i < decals.length; i++) { let im = selfRef.add.image(decals[i][2], decals[i][3], 'px_terrain', decals[i][1]).setOrigin(0, 0).setScale(ART_S).setDepth(stoneDepth(decals[i][0])); sc.push(im); made.push(im); }
     }
     if (masks.length) { let occ = buildOccSet(); for (let i = 0; i < masks.length; i++) applyRopeMask(masks[i], occ); }
-    return { bl: ct, rl: rct, sl: sct, fg, glint, ropes, lanes, sc, masks, vis: false }; // bl / rl 欄位存放包住 Blitter 的 Container
+    return { bl: ct, rl: rct, sl: sct, fg, ofg, glint, ropes, lanes, sc, masks, objs: made, vis: false }; // bl / rl 欄位存放包住 Blitter 的 Container
 }
 // 讓包含 (x,y) 及其 8 鄰格的地面分塊失效，下一幀重建（雙格 (x-1..x, y-1..y) 的擁有者分塊必在其中；河流網絡只在載入/覆寫時重算）
+// v1.0.84：分塊擁有的「全部」顯示物件都登記在 ch.objs（= made：含 ofg 覆蓋層霧、起始區岸緣 Graphics 等），銷毀 / 顯隱一律走 objs，避免漏掉物件而在場上層層疊加（黑色鋸齒地塊）。
+// Phaser 的 destroy 對已銷毀物件是無害的空操作（scene 已為 null）；Container 銷毀會連同子 Blitter 一起銷毀。
 function destroyChunk(ch) {
-    if (ch.bl) ch.bl.destroy(); if (ch.rl) ch.rl.destroy(); if (ch.sl) ch.sl.destroy(); if (ch.fg) ch.fg.destroy(); if (ch.sc) for (let i = 0; i < ch.sc.length; i++) ch.sc[i].destroy();
-    if (ch.ropes) for (let i = 0; i < ch.ropes.length; i++) ch.ropes[i].destroy();
+    const o = ch.objs; if (!o) return; ch.objs = null;
+    for (let i = 0; i < o.length; i++) { try { o[i].destroy(); } catch (e) { /* ignore */ } }
 }
 function setChunkVisible(ch, v) {
-    ch.vis = v; if (ch.bl) ch.bl.setVisible(v); if (ch.rl) ch.rl.setVisible(v); if (ch.sl) ch.sl.setVisible(v); if (ch.fg) ch.fg.setVisible(v); if (ch.sc) for (let i = 0; i < ch.sc.length; i++) ch.sc[i].setVisible(v);
-    if (ch.ropes) for (let i = 0; i < ch.ropes.length; i++) ch.ropes[i].setVisible(v);
+    ch.vis = v; const o = ch.objs; if (!o) return;
+    for (let i = 0; i < o.length; i++) o[i].setVisible(v);
 }
 // 河流拓撲失效：只要「河（-3/-4）、山（-2）、海（-7/-8）」任一格的狀態可能改變（含載入覆寫、重新生成、fixOrphanWaterfalls 改格），就必須呼叫本函式：
 // 河網（riverNet）與所有分塊的 Rope/岸石/水池/地面快取一起失效（鏈跨分塊，只清局部會讓其他分塊留下舊幾何）。
