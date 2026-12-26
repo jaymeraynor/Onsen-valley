@@ -2796,7 +2796,7 @@ const PX_SPRITES = [
     'pool_lv1_sunk','pool_lv2_sunk','pool_lv3_sunk','pool_lv4_sunk','pool_lv5_sunk','construct_site_sunk', // v1.0.69：去掉側面的「沉入地面」版池/工地，優先使用；舊圖只在載入失敗時當退路
     'tile_grass1','tile_grass2','tile_sand','tile_shallow','tile_ocean','tile_river','tile_waterfall','tile_mountain',
     'mt_r1','mt_r2','mt_r3','mt_s1','mt_s2','mt_m1','mt_m2','mt_l1','mt_l2','wf_cascade','wf_cliff','wave_glint','riv_foam','riv_rapids','riv_spray','riv_crest',
-    'npc_patrol','npc_sweep','construct_site','worker_tanuki','worker_kappa',
+    'npc_patrol','npc_sweep','npc_doudou','npc_doudou_walk','construct_site','worker_tanuki','worker_kappa',
     'worker_tanuki_up','worker_tanuki_down','worker_kappa_up','worker_kappa_down'
 ];
 for (let i = 0; i < 10; i++) PX_SPRITES.push('yk_' + i, 'yk_' + i + '_bath');
@@ -5485,10 +5485,12 @@ function create() {
         return (gx >= 0 && gx < gridSize && gy >= 0 && gy < gridSize) ? { x: gx, y: gy } : { x: -1, y: -1 };
     }
 
+    let doudouSwallowT = -1; // v1.0.89：被兜兜吃掉的那次按壓（pointer.downTime）
     const worldPresses = new Set(); // 被世界接受的按壓（pointer id）；被面板/guard 擋下的不在其中
     this.input.on('pointerdown', (p) => {
         if(!isGameLoaded) return;
         worldPresses.delete(p.id);
+        if (doudouSwallowT === p.downTime) return; // v1.0.89：這次點擊已被兜兜吃掉（冒泡泡）：不觸發建造/放置/購地/拆除
         if (p.rightButtonDown && p.rightButtonDown()) { if (!anyPanelOpen()) cancelPlacementAll(); return; } // v1.0.86：右鍵 = 取消放置（不觸發建造/升級/買地）
         if (panelPointers.has(p.id) && panelPointers.get(p.id) === p.downTime) return; // 從面板按鈕開始的手勢
         panelPointers.delete(p.id);
@@ -5782,9 +5784,9 @@ function create() {
         showFloatingText(targetPool.screenX, targetPool.screenY - 40, t('toastRefund', refund), '#fbc531');
     }
 
-    let initialNpcs = [ { e: '👮', t: 'patrol' }, { e: '🧹', t: 'sweep' }, { e: '🧹', t: 'sweep' } ];
+    let initialNpcs = [ { e: '👮', t: 'patrol' }, { e: '🧹', t: 'sweep' }, { e: '🧹', t: 'sweep' }, { e: '👧', t: 'doudou' } ];
     initialNpcs.forEach((n, idx) => {
-        let gx = centerGrid + idx, gy = centerGrid - 1;
+        let gx = centerGrid + idx, gy = centerGrid - 1; // 出生格不保證可走：autoEnter / invalidateRoutes 的 settleNpcs 會把站在不可走格的 NPC 挪到最近空地（兜兜也走這套）
         let sx = offsetX + (gx - gy) * halfWidth, sy = offsetY + (gx + gy) * halfHeight;
         // 有貼圖：腳踩在磚中心 (sx, sy+16)，origin (0.5,1)；沒有就退回 emoji
         let npcKey = 'px_npc_' + n.t, hasImg = hasPx(selfRef, npcKey);
@@ -5792,8 +5794,58 @@ function create() {
         let obj = hasImg
             ? selfRef.add.image(sx, sy + footY, npcKey).setOrigin(0.5, 1).setScale(ART_S).setDepth(gx+gy+0.1)
             : selfRef.add.text(sx, sy + footY, n.e, { fontSize: '24px' }).setOrigin(0.5).setDepth(gx+gy+0.1);
-        townNpcs.push({ obj: obj, gx: gx, gy: gy, fromGx: gx, fromGy: gy, tw: null, type: n.t, footY: footY });
+        let npc = { obj: obj, gx: gx, gy: gy, fromGx: gx, fromGy: gy, tw: null, type: n.t, footY: footY, sway: null, idleKey: null, walkKey: null };
+        if (n.t === 'doudou') {
+            if (hasImg) { npc.idleKey = npcKey; if (hasPx(selfRef, npcKey + '_walk')) npc.walkKey = npcKey + '_walk'; obj.setInteractive(new Phaser.Geom.Rectangle(10, 22, 24, 58), Phaser.Geom.Rectangle.Contains); } // 身體範圍小矩形（貼圖 44x80 的本地座標）
+            else obj.setInteractive();
+            obj.on('pointerdown', (p) => doudouTap(p, npc));
+        }
+        townNpcs.push(npc);
     });
+
+    // DOUDOU_START
+    // v1.0.89：兜兜（小孩村民 NPC）。點她冒對話泡泡；建造/放置/搬移/面板/教學期不吃點擊（以建造為優先）。
+    let doudouNextT = 0, doudouBubble = null;
+    function doudouClickable() { return isGameLoaded && tutorialStep >= 5 && !activeShopItem && !poolPlacing && !isMoveMode && !anyPanelOpen(); }
+    // 回傳 false = 不處理（讓地圖照常處理）；'cd' = 冷卻中（吞掉點擊但不冒泡）；'say' = 冒泡泡並吞掉點擊
+    function doudouDecide(now) {
+        if (!doudouClickable()) return false;
+        if (now < doudouNextT) return 'cd';
+        doudouNextT = now + 1500; return 'say';
+    }
+    function doudouPickLine(lang, rnd) {
+        let arr = (DOUDOU_LINES[lang] && DOUDOU_LINES[lang].length) ? DOUDOU_LINES[lang] : DOUDOU_LINES.en;
+        return arr[Math.min(arr.length - 1, Math.floor(rnd * arr.length))];
+    }
+    function doudouTap(p, npc) {
+        let r = doudouDecide(performance.now());
+        if (!r) return;
+        doudouSwallowT = p.downTime;
+        if (r === 'say') doudouSay(npc);
+    }
+    function doudouHeadY(n) { return n.obj.y - n.obj.displayHeight * n.obj.originY - 6; }
+    function doudouSay(n) {
+        if (doudouBubble) { if (doudouBubble.tw) doudouBubble.tw.remove(); doudouBubble.destroy(); doudouBubble = null; }
+        let txt = selfRef.add.text(0, 0, doudouPickLine(currentLang, Math.random()), { fontFamily: UI_FONT, fontSize: '14px', color: '#5a3a1e', align: 'center', wordWrap: { width: 150 } }).setOrigin(0.5);
+        let w = txt.width + 20, h = txt.height + 14, g = selfRef.add.graphics();
+        g.fillStyle(0xffffff, 0.96).lineStyle(2, 0xe8c9a0, 1).fillRoundedRect(-w / 2, -h - 7, w, h, 10).strokeRoundedRect(-w / 2, -h - 7, w, h, 10);
+        g.fillTriangle(-6, -7, 6, -7, 0, 0);
+        txt.setY(-h / 2 - 7);
+        let c = selfRef.add.container(n.obj.x, doudouHeadY(n), [g, txt]).setDepth(2400);
+        c.setScale(Math.min(1.5, Math.max(1, 1 / selfRef.cameras.main.zoom)));
+        c.life = 0; doudouBubble = c;
+        c.tw = selfRef.tweens.add({ targets: c, life: 1, duration: 2500, ease: 'Linear',
+            onUpdate: () => { c.setPosition(n.obj.x, doudouHeadY(n)); c.setAlpha(c.life < 0.8 ? 1 : (1 - c.life) / 0.2); },
+            onComplete: () => { c.tw = null; if (doudouBubble === c) doudouBubble = null; c.destroy(); } });
+    }
+    // 停著時偶爾「抱兔子輕晃」：角度 -4° ↔ +4° yoyo 共 3 段，結束回 0°（有限 tween，不 repeat:-1）
+    function doudouSway(n) {
+        if (n.sway || n.tw || !n.obj.visible) return;
+        n.obj.setAngle(-4);
+        n.sway = selfRef.tweens.add({ targets: n.obj, angle: 4, duration: 230, yoyo: true, repeat: 1, ease: 'Sine.easeInOut',
+            onComplete: () => { n.sway = null; n.obj.setAngle(0); } });
+    }
+    // DOUDOU_END
 
     // v1.0.69：村民 NPC（townNpcs：燈籠巡邏 'patrol'、掃地 'sweep'）也走同一份避障：guestBlockSet（池格 + 覆蓋格(入口格除外) + 非路裝飾 + 池圖 keepOut）。
     // 每 3 秒只往「可走且 status 0」的正交相鄰格走一步（兩端皆可走的直線不會進入池圖菱形）；深度隨腳點連續更新。
@@ -5830,6 +5882,8 @@ function create() {
             let curOk = npcTileOk(n.gx, n.gy, walls), fromOk = !n.tw || npcTileOk(n.fromGx, n.fromGy, walls);
             if (curOk && fromOk) return;
             if (n.tw) { n.tw.stop(); n.tw = null; }
+            if (n.sway) { n.sway.stop(); n.sway = null; n.obj.setAngle(0); }
+            if (n.idleKey) n.obj.setTexture(n.idleKey);
             let best = npcFindSpot(n.gx, n.gy, walls);
             if (!best) { n.obj.setVisible(false); return; } // 找不到空地：先隱藏（之後有空地時下一次 settle 會再找）
             n.gx = best.x; n.gy = best.y; n.fromGx = best.x; n.fromGy = best.y;
@@ -5842,8 +5896,8 @@ function create() {
         if(!isGameLoaded) return;
         let walls = guestBlockSet();
         townNpcs.forEach(n => {
-            if (n.tw || !n.obj.visible) return;
-            if (Math.random() < 0.5) return; // v1.0.72：村民每次只有一半機率動，減少畫面「不停移動」
+            if (n.tw || n.sway || !n.obj.visible) return;
+            if (Math.random() < 0.5) { if (n.type === 'doudou' && Math.random() < 0.45) doudouSway(n); return; } // v1.0.72：村民每次只有一半機率動，減少畫面「不停移動」；兜兜停著時約 22% 機率抱兔子輕晃
             let moves = [ {x:0,y:-1}, {x:0,y:1}, {x:-1,y:0}, {x:1,y:0} ];
             Phaser.Utils.Array.Shuffle(moves);
             let st = npcPickStep(n.gx, n.gy, walls, moves);
@@ -5851,8 +5905,8 @@ function create() {
                 let nx = st.x, ny = st.y;
                 n.fromGx = n.gx; n.fromGy = n.gy; n.gx = nx; n.gy = ny;
                 let nsx = offsetX + (nx - ny) * halfWidth; let nsy = offsetY + (nx + ny) * halfHeight;
-                n.tw = selfRef.tweens.add({ targets: n.obj, x: nsx, y: nsy + n.footY, duration: 1000, onUpdate: () => n.obj.setDepth(npcDepth(n)), onComplete: () => { n.tw = null; n.fromGx = n.gx; n.fromGy = n.gy; n.obj.setDepth(npcDepth(n)); } });
-                if (userSettings.vfx && Math.random() < 0.3) { showFloatingText(nsx, nsy-40, n.type==='sweep'?'✨':'👀', '#fff', '14px', false); }
+                n.tw = selfRef.tweens.add({ targets: n.obj, x: nsx, y: nsy + n.footY, duration: 1000, onUpdate: (tw) => { n.obj.setDepth(npcDepth(n)); if (n.walkKey) { let k = (((tw.progress * 4) | 0) & 1) ? n.idleKey : n.walkKey; if (n.obj.texture.key !== k) n.obj.setTexture(k); } }, onComplete: () => { n.tw = null; n.fromGx = n.gx; n.fromGy = n.gy; n.obj.setDepth(npcDepth(n)); if (n.idleKey) n.obj.setTexture(n.idleKey); } });
+                if (userSettings.vfx && Math.random() < 0.3) { showFloatingText(nsx, nsy-40, n.type==='sweep'?'✨':(n.type==='doudou'?'🎀':'👀'), '#fff', '14px', false); }
             }
         });
     }});
