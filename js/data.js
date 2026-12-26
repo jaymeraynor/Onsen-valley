@@ -4,6 +4,16 @@
 
 const availableLangs = ['zh', 'zh-CN', 'ja', 'ko', 'en', 'es'];
 
+// v1.0.89：兜兜（村民 NPC，小孩）點擊對話泡泡台詞；語言鍵與 i18n 一致，缺語言退 en
+const DOUDOU_LINES = {
+    'zh':    ['兔兔也想泡溫泉～', '今天客人好多！', '角角不是用來撞人的喔！', '泡完湯要喝牛奶🍼', '蝴蝶夾是媽媽送的～', '噓…狐狸大人在睡覺', '我會乖乖幫忙喔！', '兔兔說今天天氣真好～'],
+    'zh-CN': ['兔兔也想泡温泉～', '今天客人好多！', '角角不是用来撞人的哦！', '泡完汤要喝牛奶🍼', '蝴蝶夹是妈妈送的～', '嘘…狐狸大人在睡觉', '我会乖乖帮忙哦！', '兔兔说今天天气真好～'],
+    'ja':    ['うさぎも温泉に入りたいって～', '今日はお客さんがいっぱい！', 'つのはぶつかるためじゃないよ！', 'お風呂のあとは牛乳🍼', 'このちょうちょのピンはママから～', 'しーっ…キツネさま、ねてるの', 'ちゃんとお手伝いするね！', 'うさぎが「いい天気だね」だって～'],
+    'ko':    ['토끼도 온천하고 싶대요~', '오늘 손님이 많네요!', '뿔은 들이받으라고 있는 게 아니에요!', '목욕 후엔 우유🍼', '나비 머리핀은 엄마가 줬어요~', '쉿… 여우님이 주무세요', '얌전히 도울게요!', '토끼가 오늘 날씨 좋대요~'],
+    'en':    ['Bunny wants a hot spring too~', 'So many guests today!', 'Horns are not for bumping!', 'Milk after the bath 🍼', 'Mama gave me this butterfly clip~', 'Shh... Lord Fox is sleeping', "I'll help out, promise!", 'Bunny says it is a lovely day~'],
+    'es':    ['¡Conejito quiere bañarse también~', '¡Hoy hay muchos clientes!', '¡Los cuernos no son para chocar!', 'Después del baño, ¡leche🍼', '¡Mamá me dio este broche~', 'Shh… el señor zorro duerme', '¡Voy a ayudar, lo prometo!', 'Conejito dice que hace buen día~']
+};
+
 const i18n = {
     'zh':    { btnMenu:'選單', guideBuild1:'點這裡蓋第一座溫泉', guideActivate:'點溫泉讓它開始營業', guideBuildBtn:'點【建造/升級】按鈕', guideShop:'點【商店】買石板路', guideBuilding:'溫泉蓋好中，等它完成', guideServePool:'等妖怪來泡！出現🍡/🍼就點它', guidePlacePath:'點這裡放石板路', bathSigh1:'ふぅ～', bathSigh2:'好舒服～', guideServe:'等妖怪來泡！點頭上的🍡/🍼', guideBuild2:'再蓋一座溫泉', guideExpand:'點這裡解鎖新領地', poolLv:'Lv.{0}', secShort:'{0}秒', durHM:'{0}小時{1}分', acorns:'橡子',    gems:'靈石',   lvl:'老闆Lv',  modeBuild:'🔨 建造/升級', btnMove:'搬移', modeDemolish:'🧨 拆除',     btnLang:'🌐 繁中',    btnDex:'📖 圖鑑', btnShop:'🛒 商店', btnRoster:'🎒 隊伍', btnFriend:'🤝 好友', btnSettings:'⚙️ 設定', btnCancel:'✕ 取消', btnExpand:'📜 購新地', btnGacha:'✨ 召喚', shopTitle:'精品商店', buy:'購買', msgUnlock:'✨ 解鎖！', timeAuto:'🕐 同步', timeDay:'☀️ 白天', timeNight:'🌙 夜晚',
                offlineTitle:'♨️ 歡迎回來！', offlineAway:'離開時間', offlineEarned:'離線收益', offlineOk:'👌 收下', loginTitle:'📅 每日登入獎勵', loginClaim:'🎁 領取！', loginDone:'✅ 已領取', loginStreak:'連續登入', loginDays:'天', gachaTitle:'✨ 妖怪召喚', gachaPityLabel:'保底', gachaFree:'🎁 每日免費', gachaSingle:'單抽 (10💎)', gachaTen:'十連抽 (90💎)', gachaRates:'SSR 3% ｜ SR 20% ｜ R 77% ｜ 每10抽必出SSR', gachaNew:'✨ 新！', gachaClose:'✕ 關閉', gachaNoGems:'靈石不足！',
