@@ -785,6 +785,11 @@ function riverFallRamp(G) { // → { ramp: Map 河格 -> 0..1（離瀑布越近�
     const ramp = new Map(); dist.forEach((d, k) => { const t = Math.max(0, Math.min(1, (d - RV_FALL_D0) / (RV_FALL_D1 - RV_FALL_D0))); ramp.set(k, t * t * (3 - 2 * t)); }); // smoothstep（本區塊自成一體：只切地形段的測試沒有 sm01）
     return { ramp, keep, src, dist };
 }
+function chainExtOwners(rp, extOf, G) { // v1.0.91：鏈 rp 的整數路徑格（排除 0.5 延伸臂點）→ { k, px, py, e（延伸河編號或 -1）}；整條鏈沒有延伸格 → null（取樣一律原生，免逐點搜尋）
+    if (!rp.pts || !extOf.size) return null; const o = { k: [], px: [], py: [], e: [] }; let any = false;
+    for (const q of rp.pts) { if ((q[0] | 0) !== q[0] || (q[1] | 0) !== q[1]) continue; const e = extOf.get(q[1] * G + q[0]); o.k.push(q[1] * G + q[0]); o.px.push(q[0]); o.py.push(q[1]); o.e.push(e === undefined ? -1 : e); if (e !== undefined) any = true; }
+    return any ? o : null;
+}
 function riverValleySamples(rf) { // 取「最終繪製中心線」（buildRiverNet 幾何：平滑 + 蜿蜒 + 保護地夾制後）與逐點可見半寬；幾何不依賴山格（只有出水段 frontPieces 依賴，geomOnly 跳過）→ 先挖谷後畫河沒有循環
     const G = gridSize, S = { x: [], y: [], hw: [], ramp: [], eo: [] };
     if (typeof buildRiverNet !== 'function') { // 只切地形段的舊測試（沒有河網程式）：退而以河格中心 + 固定半寬估計（遊戲本身一定有 buildRiverNet）
@@ -794,12 +799,15 @@ function riverValleySamples(rf) { // 取「最終繪製中心線」（buildRiver
     const rps = buildRiverNet(true), K = RIV_HQ * RIV_VIS;
     const extOf = new Map(); for (let e = 0; e < riverExt.length; e++) for (const t of riverExt[e].tiles) extOf.set(t[1] * G + t[0], e);
     for (const rp of rps) {
-        const n = rp.x.length;
+        const n = rp.x.length, own = chainExtOwners(rp, extOf, G);
         for (let i = 0; i < n; i += 3) { // RIV_DS = 1/6 格 → 每 0.5 格一點
             if (!(rp.a[i] > 0.3)) continue; // 匯流支流端淡出段：已在幹流河帶內
             const gx = rp.x[i], gy = rp.y[i], cx = Math.round(gx), cy = Math.round(gy); let ramp = 1, eo = -1;
             for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const k = (cy + dy) * G + cx + dx, r = rf.ramp.get(k); if (r !== undefined && r < ramp) ramp = r; }
-            const ee = extOf.get(cy * G + cx); if (ee !== undefined) eo = ee;
+            if (own && own.k.length) { // v1.0.91：延伸歸屬 = 這條鏈上「離取樣點最近的原始路徑格」是否為延伸格（舊版用取樣點四捨五入的格查表：蜿蜒偏離延伸格就被當原生河 → 丟棄延伸時留下挖出的草地）
+                let bd = 1e18, bi = -1; for (let j = 0; j < own.k.length; j++) { const dx = own.px[j] - gx, dy = own.py[j] - gy, d = dx * dx + dy * dy; if (d < bd) { bd = d; bi = j; } }
+                if (bi >= 0) eo = own.e[bi];
+            }
             S.x.push(gx); S.y.push(gy); S.hw.push(K * rp.w[i]); S.ramp.push(ramp); S.eo.push(eo);
         }
     }
@@ -1416,7 +1424,7 @@ function ropePointData(ch, tiles) { // 每點：位置、法線、寬度倍率�
         for (let e = 0; e < 2; e++) { if ((e === 0 ? ch.k0 : ch.k1) === 'fall') t = Math.max(t, 1 - sm01(1, 9, e === 0 ? s : L - s)); } // 瀑布潭下游：整段白浪
         tb[i] = t;
     }
-    return { x: r.xs, y: r.ys, s: r.ss, L, nx, ny, w: new Float64Array(wf), wf, x0, y0, cov: [!!ch.cov0, !!ch.cov1], a: al, u: uu, g: new Float64Array(n).fill(1), turb: tb, id: ch.id, k0: ch.k0, k1: ch.k1, closed }; // w / g 由 riverWidths 寫入
+    return { x: r.xs, y: r.ys, s: r.ss, L, nx, ny, w: new Float64Array(wf), wf, x0, y0, cov: [!!ch.cov0, !!ch.cov1], a: al, u: uu, g: new Float64Array(n).fill(1), turb: tb, id: ch.id, k0: ch.k0, k1: ch.k1, closed, pts: ch.pts }; // v1.0.91：pts = 這條鏈的原始路徑點（格座標；延伸河歸屬追蹤用，見 riverValleySamples） // w / g 由 riverWidths 寫入
 }
 // v1.0.81：潭口喇叭口（owner：細河像一條線插進大潭）。出水段**繪製用**寬度 wr = 潭口處 RIV_FLARE_W，在 [RIV_FLARE_D0, RIV_FLARE_D1] 格內以 smoothstep 收進河寬 w。
 // 喇叭口屬於「潭」的幾何：pc.w（寬度模型 / river_width_test 讀的值）不變，只有繪製（makeRopePiece / 白浪帶 / 外框）用 pc.wr → 沿流寬度單調規則仍只管河本身。
@@ -3775,7 +3783,6 @@ function cliffDecorCands(x, y, flip, fx, fy) { // 瀑布格 (x,y) 的崖腳碎�
     e = { items: [], keys: new Set() }; _cdCache.set(ck, e);
     const E = _wfEdge[wfCliffVar(x, y)]; if (!E) return e;
     const FR = cdFrames(), N = E.L.length, f = flip ? -1 : 1, out = e.items, byK = {}; for (const q of FR) (byK[q.k] = byK[q.k] || []).push(q);
-    let crowdRef = null;
     for (let side = 0; side < 2; side++) {
         const rnd = mulberry32(Math.floor(hash2(x, y, (mapSeed | 0) + 5309 + side * 977) * 4294967296)), sg = ((side === 0) === !flip) ? -1 : 1;
         const outerR = i => { const u = side ? E.R[i] : E.L[i]; return u < 0 ? NaN : (side ? 319 - u : u); };
@@ -3786,7 +3793,7 @@ function cliffDecorCands(x, y, flip, fx, fy) { // 瀑布格 (x,y) 的崖腳碎�
             i = Math.max(-CD_VROWS, Math.min(N - 1, i)); t = Math.max(-0.2, t); if (!valid(i) || t > 2.0) return;
             const ut = side ? 319 - outer(i) : outer(i), X = fx + (ut - 160) * 2.5 * f + sg * 32 * t + (rnd() - 0.5) * 6, Y = fy + (CD_Y0 + i - 203) * 2.5 + 16 * t + (rnd() - 0.5) * 4;
             const L = byK[kind].filter(q => sc < 0 || q.sc === sc), fr = L[Math.floor(rnd() * L.length)]; if (!fr) return;
-            if (crowdRef && crowdRef(X, Y, fr)) return; // 最小間距（不疊成一坨）
+            if (crowd(X, Y, fr)) return; // 最小間距（不疊成一坨）；v1.0.91：兩側都檢查（舊版 crowdRef 初始 null → 第一側跳過）。crowd 為下方的 const，add 只在它宣告後才被呼叫
             out.push({ X: X, Y: Y, f: fr.n, hw: fr.hw, hh: fr.hh, t: t, side: side, ext: i < 0 });
         };
         const sz = (t, kind) => { const r = rnd(), s = kind === 'r' ? (r < 0.15 ? 2 : (r < 0.5 ? 1 : 0)) : (r < 0.25 ? 2 : (r < 0.65 ? 1 : 0)); return t < 0.5 ? s : (t < 1.1 ? Math.min(s, 1) : 0); }; // 大石少（約 15%）；大件靠崖腳、最外緣只有小件
@@ -3804,7 +3811,6 @@ function cliffDecorCands(x, y, flip, fx, fy) { // 瀑布格 (x,y) 的崖腳碎�
             i += 3 + Math.floor(rnd() * 4) + (rnd() < 0.2 ? 4 : 0);
         }
         for (let k = 0; k < 14; k++) { const ii = Math.floor((rnd() * (N + CD_VROWS)) - CD_VROWS), t = 0.9 + rnd() * 1.1, r = rnd(), kd = r < 0.35 ? 'p' : (r < 0.62 ? 'g' : (r < 0.8 ? 'b' : 'r')); add2(ii, t, kd, (kd === 'r' || kd === 'b') ? 0 : -1); } // 最外緣稀疏小件
-        crowdRef = crowd;
     }
     for (let q = out.length - 1; q >= 0; q--) { // 腳點所在格 / 擁有分塊
         const o = out[q], rx = o.X - offsetX, ry = o.Y - offsetY, gx = Math.round((rx / 32 + (ry - 16) / 16) / 2), gy = Math.round(((ry - 16) / 16 - rx / 32) / 2);
@@ -5819,10 +5825,15 @@ function create() {
     // DOUDOU_START
     // v1.0.89：兜兜（小孩村民 NPC）。點她冒對話泡泡；建造/放置/搬移/面板/教學期不吃點擊（以建造為優先）。
     let doudouNextT = 0, doudouBubble = null;
+    // v1.0.91（Roy 規則，修訂）：建造模式下「點擊所在格是會進預覽 / 建造的空地」→ 兜兜不吞（不冒泡泡、不推進冷卻），讓地圖照常進預覽 / 建造；
+    //   點到兜兜但那格不是可建空地（道路 / 建築 / 池 / 未解鎖 / 裝飾…）→ 照舊冒泡泡並吞掉點擊（不觸發升級等）；拆除模式（isBuildMode=false）照舊吞（避免誤拆）。
+    //   「可建空地」= 地圖點擊進預覽用的同一個函式 newPoolCandidateAt（pointerup 與 hover 都用它），不另寫判斷；格座標用與 pointerup 相同的等角換算（hoverFrom）。
+    //   doudouSwallowT 只在真的吞的那次按壓寫入（綁 downTime）；不吞時 doudouNextT 不動。
     function doudouClickable() { return isGameLoaded && tutorialStep >= 5 && !activeShopItem && !poolPlacing && !isMoveMode && !anyPanelOpen(); }
-    // 回傳 false = 不處理（讓地圖照常處理）；'cd' = 冷卻中（吞掉點擊但不冒泡）；'say' = 冒泡泡並吞掉點擊
-    function doudouDecide(now) {
+    // 回傳 false = 不處理（讓地圖照常處理）；'cd' = 冷卻中（吞掉點擊但不冒泡）；'say' = 冒泡泡並吞掉點擊。buildable = 這次點擊所在格是否為可建空地（只在建造模式有意義）
+    function doudouDecide(now, buildable) {
         if (!doudouClickable()) return false;
+        if (isBuildMode && buildable) return false;
         if (now < doudouNextT) return 'cd';
         doudouNextT = now + 1500; return 'say';
     }
@@ -5831,7 +5842,8 @@ function create() {
         return arr[Math.min(arr.length - 1, Math.floor(rnd * arr.length))];
     }
     function doudouTap(p, npc) {
-        let r = doudouDecide(performance.now());
+        let buildable = false; if (isBuildMode) { const h = hoverFrom(p); buildable = h.x >= 0 && !!newPoolCandidateAt(h); }
+        let r = doudouDecide(performance.now(), buildable);
         if (!r) return;
         doudouSwallowT = p.downTime;
         if (r === 'say') doudouSay(npc);
@@ -6584,11 +6596,11 @@ function buildTerrainChunkInner(cx, cy, made) {
         for (let x = (cx === 0 ? -1 : x0); x < x1; x++) {
             let n = dualDrawList(x, y, _tDl); if (!n) continue;
             let wx = offsetX + (x - y) * halfWidth - 32, wy = offsetY + (x + y) * halfHeight + 16, tint = -1;
-            let ovl = inStartOverlay(x, y) && inStartOverlay(x - 1, y) && inStartOverlay(x, y - 1) && inStartOverlay(x - 1, y - 1);
+            let ovl = inStartOverlay(x, y) && inStartOverlay(x + 1, y) && inStartOverlay(x + 1, y + 1) && inStartOverlay(x, y + 1); // v1.0.91：與 dualDrawList 讀的 4 角 (x,y)(x+1,y)(x+1,y+1)(x,y+1) 一致（舊版查 x-1/y-1，覆蓋層偏一格）
             for (let i = 0; i < n; i++) {
                 if (tint < 0 && isTintedFrame(_tDl[i])) tint = grassTint(x + 0.5, y + 0.5); // 草層取格中心色調
                 put(_tDl[i], wx, wy, tint);
-                if (ovl) putStart(_tDl[i], wx, wy, tint); // 雙格 (x,y) 的 4 個格全在地面覆蓋層內（起始區 + 1 圈 + 山谷道）
+                if (ovl) putStart(_tDl[i], wx, wy, tint); // 雙格 (x,y) 讀的 4 角格 (x..x+1, y..y+1) 全在地面覆蓋層內（起始區 + 1 圈 + 山谷道）
             }
         }
     }
@@ -6797,6 +6809,9 @@ function updateTerrainChunks(minGx, maxGx, minGy, maxGy, vX, vY, vW, vH) {
 // v1.0.76：河面動態每幀更新：只改 uv 的 u（可見分塊的白浪 / 泡沫帶、瀑布上游河道）與池化水霧精靈的位置 / 透明度 / 縮放。無配置、無新幾何。
 const sprayPool = [], activeSpray = [];
 const SPRAY_DEFS = [[-62, -30, 1.5, 0.55, 0], [64, -26, 1.5, 0.5, 0.35], [0, -16, 1.9, 0.6, 0.6], [4, 30, 1.7, 0.42, 0.15]]; // 相對潭中心（世界像素）：dx, dy, 縮放, 最大 alpha, 週期相位
+// v1.0.91：河寬縮小（v1.0.79 ×2/3、v1.0.80 ×1/3）後水霧沒跟著縮；潭沒縮，所以不乘 2/9。SPRAY_DEFS 維持「原常數」不動，使用時只乘一次 SPRAY_SCALE（縮放與 dx / dy 位移同乘，位置跟著縮；alpha / 相位不變）。
+const SPRAY_SCALE = 0.6;
+function sprayPose(sd) { return [sd[0] * SPRAY_SCALE, sd[1] * SPRAY_SCALE, sd[2] * SPRAY_SCALE]; } // [dx, dy, 縮放]（相對潭中心，世界像素）
 function animateRiverLanes(time) {
     let t = time * 0.001; refreshMasks(time, false);
     for (let c = 0; c < terrainVisible.length; c++) { let ls = terrainVisible[c].lanes; if (ls) for (let i = 0; i < ls.length; i++) setStripU(ls[i], t); }
@@ -6995,7 +7010,7 @@ function update(time) {
                           setUpShown(e, ud, true); activeUps.push(e);
                           if (hasPx(selfRef, 'px_riv_spray')) for (let q = 0; q < SPRAY_DEFS.length; q++) {
                               let sd = SPRAY_DEFS[q], im = takePooled(sprayPool, activeSpray, mk.spray, POOL_CAP.spray); if (!im) break;
-                              im._bx = fx + sd[0]; im._by = fy + sd[1]; im._sc = sd[2]; im._am = sd[3]; im._ph = (sd[4] + hash2(x, y, q + 77)) % 1;
+                              const sp = sprayPose(sd); im._bx = fx + sp[0]; im._by = fy + sp[1]; im._sc = sp[2]; im._am = sd[3]; im._ph = (sd[4] + hash2(x, y, q + 77)) % 1;
                               im.setDepth(ud + 0.003).setVisible(true); if (tintUp !== undefined) im.setTint(tintUp); else im.clearTint(); activeSpray.push(im);
                           } }
                     }
