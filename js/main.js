@@ -2805,6 +2805,7 @@ const ART_RES = 2;
 const ART_S = 1 / ART_RES;
 // --- [部件骨架動畫] 只有 YK_RIGS 內有部件美術的妖怪使用；其餘妖怪維持舊的單張精靈 ---
 // 部件由 192x184 原畫布裁出：x,y=左上角、p=旋轉軸（畫布座標）；陣列順序即由後到前的繪製順序。
+const PX_SPRITE_VER = { npc_doudou: '1.0.91', npc_doudou_walk: '1.0.91' }; // 個別貼圖版本（同檔名換新圖時只升這幾張的 ?v=，未列出者維持 '1.0.72'，避免全部玩家重抓）
 const YK_RIG_VER = '1.0.72';
 const YK_RIGS = { 0: { base: [96, 184], baseW: 100, parts: [
     { n: 'tail_back', x: 67, y: 0, w: 68, h: 97, p: [113, 106] },
@@ -3925,7 +3926,7 @@ let cursor;
 let soundWaterfall, soundDay, soundNight;
 
 function preload() {
-    PX_SPRITES.forEach(n => { let m = /^yk_(\d+)_p_(.+)$/.exec(n); this.load.image('px_' + n, m ? 'img/sprites/yk_' + m[1] + '_parts/' + m[2] + '.webp?v=' + YK_RIG_VER : 'img/sprites/' + n + '.webp?v=1.0.72'); });
+    PX_SPRITES.forEach(n => { let m = /^yk_(\d+)_p_(.+)$/.exec(n); this.load.image('px_' + n, m ? 'img/sprites/yk_' + m[1] + '_parts/' + m[2] + '.webp?v=' + YK_RIG_VER : 'img/sprites/' + n + '.webp?v=' + (PX_SPRITE_VER[n] || '1.0.72')); });
     if (this.game.renderer.type !== Phaser.CANVAS) // Canvas 渲染器必走逐格退路，不載入 2048² 圖集（省 16 MiB 紋理與下載）
     this.load.spritesheet('px_terrain', 'img/sprites/terrain_atlas2.webp?v=1.0.72', { frameWidth: 128, frameHeight: 64 }); // 連續地面圖集（2048x2048，16 欄 = 512 格；新檔名：舊圖集絕不會被誤認；配置見 F_ROCK 旁註解）
     if (DEBUG_MODE) { this.load.on('loaderror', f => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'LOAD FAIL ' + f.key + ' ' + f.src + '<br>'; }); this.load.on('complete', () => { let d = document.getElementById('debug-log'); if (d) d.innerHTML += 'px loaded: ' + PX_SPRITES.filter(n => this.textures.exists('px_' + n)).length + '/' + PX_SPRITES.length + '<br>'; }); }
@@ -5796,7 +5797,7 @@ function create() {
             : selfRef.add.text(sx, sy + footY, n.e, { fontSize: '24px' }).setOrigin(0.5).setDepth(gx+gy+0.1);
         let npc = { obj: obj, gx: gx, gy: gy, fromGx: gx, fromGy: gy, tw: null, type: n.t, footY: footY, sway: null, idleKey: null, walkKey: null };
         if (n.t === 'doudou') {
-            if (hasImg) { npc.idleKey = npcKey; if (hasPx(selfRef, npcKey + '_walk')) npc.walkKey = npcKey + '_walk'; obj.setInteractive(new Phaser.Geom.Rectangle(Math.round(obj.width * 10 / 44), Math.round(obj.height * 22 / 80), Math.round(obj.width * 24 / 44), Math.round(obj.height * 58 / 80)), Phaser.Geom.Rectangle.Contains); } // v1.0.91：身體範圍小矩形，依貼圖實際尺寸按比例算（x10/44, y22/80, w24/44, h58/80；52x96 時 = 12,26,28,70；本地未縮放座標，與 ART_S 無關）；重複呼叫 setInteractive 只會覆蓋同一個 hit area
+            if (hasImg) { npc.idleKey = npcKey; if (hasPx(selfRef, npcKey + '_walk')) npc.walkKey = npcKey + '_walk'; { const hx = Math.round(obj.width * 10 / 44), hy = Math.round(obj.height * 22 / 80), hw = Math.round(obj.width * 24 / 44), hh = Math.round(obj.height * 58 / 80); if (obj.input && obj.input.hitArea && obj.input.hitArea.setTo) { obj.input.hitArea.setTo(hx, hy, hw, hh); obj.input.enabled = true; } else obj.setInteractive(new Phaser.Geom.Rectangle(hx, hy, hw, hh), Phaser.Geom.Rectangle.Contains); } } // v1.0.91：身體範圍小矩形，依貼圖實際尺寸按比例算（x10/44, y22/80, w24/44, h58/80；52x96 時 = 12,26,28,70；本地未縮放座標，與 ART_S 無關）；冪等：物件已有 input（Phaser 3.60 對已有 input 的物件再呼叫 setInteractive 會沿用既有 input 並重新啟用，hitArea 不一定更新）時直接 hitArea.setTo 寫入新尺寸並 enabled=true，否則才首次 setInteractive，重跑後 hit area 必為新尺寸
             else obj.setInteractive();
             obj.on('pointerdown', (p) => doudouTap(p, npc));
         }
