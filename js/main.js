@@ -5796,7 +5796,7 @@ function create() {
             : selfRef.add.text(sx, sy + footY, n.e, { fontSize: '24px' }).setOrigin(0.5).setDepth(gx+gy+0.1);
         let npc = { obj: obj, gx: gx, gy: gy, fromGx: gx, fromGy: gy, tw: null, type: n.t, footY: footY, sway: null, idleKey: null, walkKey: null };
         if (n.t === 'doudou') {
-            if (hasImg) { npc.idleKey = npcKey; if (hasPx(selfRef, npcKey + '_walk')) npc.walkKey = npcKey + '_walk'; obj.setInteractive(new Phaser.Geom.Rectangle(10, 22, 24, 58), Phaser.Geom.Rectangle.Contains); } // 身體範圍小矩形（貼圖 44x80 的本地座標）
+            if (hasImg) { npc.idleKey = npcKey; if (hasPx(selfRef, npcKey + '_walk')) npc.walkKey = npcKey + '_walk'; obj.setInteractive(new Phaser.Geom.Rectangle(Math.round(obj.width * 10 / 44), Math.round(obj.height * 22 / 80), Math.round(obj.width * 24 / 44), Math.round(obj.height * 58 / 80)), Phaser.Geom.Rectangle.Contains); } // v1.0.91：身體範圍小矩形，依貼圖實際尺寸按比例算（x10/44, y22/80, w24/44, h58/80；52x96 時 = 12,26,28,70；本地未縮放座標，與 ART_S 無關）；重複呼叫 setInteractive 只會覆蓋同一個 hit area
             else obj.setInteractive();
             obj.on('pointerdown', (p) => doudouTap(p, npc));
         }
