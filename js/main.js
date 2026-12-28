@@ -5788,9 +5788,9 @@ function create() {
     let initialNpcs = [ { e: '👮', t: 'patrol' }, { e: '🧹', t: 'sweep' }, { e: '🧹', t: 'sweep' }, { e: '👧', t: 'doudou' } ];
     // 冪等（create() 重跑）：先清掉舊 NPC 的 tween / sway / 監聽 / 物件，再清空 townNpcs（保持同一陣列參照）。不碰 doudouBubble（後面才宣告的 let，避免 TDZ）；townNpcs 為空時安全。
     townNpcs.forEach(n => {
-        if (n.tw && (n.tw.stop || n.tw.remove)) { if (n.tw.stop) n.tw.stop(); if (n.tw.remove) n.tw.remove(); } n.tw = null;
-        if (n.sway && (n.sway.stop || n.sway.remove)) { if (n.sway.stop) n.sway.stop(); if (n.sway.remove) n.sway.remove(); } n.sway = null;
-        if (n.obj) { selfRef.tweens.killTweensOf(n.obj); if (n.obj.off) n.obj.off('pointerdown'); if (n.obj.destroy) n.obj.destroy(); }
+        // Phaser 3.60 場景關閉時已銷毀 tween（parent=null），對其 stop()/remove() 會拋錯：不碰 n.tw / n.sway，只 killTweensOf（sway 作用於 n.obj，一併涵蓋），單一 NPC 失敗不中斷其他
+        try { if (n.obj) { selfRef.tweens.killTweensOf(n.obj); if (n.obj.off) n.obj.off('pointerdown'); if (n.obj.destroy) n.obj.destroy(); } } catch (e) { console.warn('NPC cleanup failed', e); }
+        n.tw = null; n.sway = null;
     });
     townNpcs.length = 0;
     initialNpcs.forEach((n, idx) => {
