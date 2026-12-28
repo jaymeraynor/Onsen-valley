@@ -5786,6 +5786,13 @@ function create() {
     }
 
     let initialNpcs = [ { e: '👮', t: 'patrol' }, { e: '🧹', t: 'sweep' }, { e: '🧹', t: 'sweep' }, { e: '👧', t: 'doudou' } ];
+    // 冪等（create() 重跑）：先清掉舊 NPC 的 tween / sway / 監聽 / 物件，再清空 townNpcs（保持同一陣列參照）。不碰 doudouBubble（後面才宣告的 let，避免 TDZ）；townNpcs 為空時安全。
+    townNpcs.forEach(n => {
+        if (n.tw && (n.tw.stop || n.tw.remove)) { if (n.tw.stop) n.tw.stop(); if (n.tw.remove) n.tw.remove(); } n.tw = null;
+        if (n.sway && (n.sway.stop || n.sway.remove)) { if (n.sway.stop) n.sway.stop(); if (n.sway.remove) n.sway.remove(); } n.sway = null;
+        if (n.obj) { selfRef.tweens.killTweensOf(n.obj); if (n.obj.off) n.obj.off('pointerdown'); if (n.obj.destroy) n.obj.destroy(); }
+    });
+    townNpcs.length = 0;
     initialNpcs.forEach((n, idx) => {
         let gx = centerGrid + idx, gy = centerGrid - 1; // 出生格不保證可走：autoEnter / invalidateRoutes 的 settleNpcs 會把站在不可走格的 NPC 挪到最近空地（兜兜也走這套）
         let sx = offsetX + (gx - gy) * halfWidth, sy = offsetY + (gx + gy) * halfHeight;
@@ -5799,7 +5806,7 @@ function create() {
         if (n.t === 'doudou') {
             if (hasImg) { npc.idleKey = npcKey; if (hasPx(selfRef, npcKey + '_walk')) npc.walkKey = npcKey + '_walk'; { const hx = Math.round(obj.width * 10 / 44), hy = Math.round(obj.height * 22 / 80), hw = Math.round(obj.width * 24 / 44), hh = Math.round(obj.height * 58 / 80); if (obj.input && obj.input.hitArea && obj.input.hitArea.setTo) { obj.input.hitArea.setTo(hx, hy, hw, hh); obj.input.enabled = true; } else obj.setInteractive(new Phaser.Geom.Rectangle(hx, hy, hw, hh), Phaser.Geom.Rectangle.Contains); } } // v1.0.91：身體範圍小矩形，依貼圖實際尺寸按比例算（x10/44, y22/80, w24/44, h58/80；52x96 時 = 12,26,28,70；本地未縮放座標，與 ART_S 無關）；冪等：物件已有 input（Phaser 3.60 對已有 input 的物件再呼叫 setInteractive 會沿用既有 input 並重新啟用，hitArea 不一定更新）時直接 hitArea.setTo 寫入新尺寸並 enabled=true，否則才首次 setInteractive，重跑後 hit area 必為新尺寸
             else obj.setInteractive();
-            obj.on('pointerdown', (p) => doudouTap(p, npc));
+            obj.off('pointerdown'); obj.on('pointerdown', (p) => doudouTap(p, npc)); // 冪等：不重複綁
         }
         townNpcs.push(npc);
     });
