@@ -113,62 +113,62 @@ Object.assign(i18n.en, {
 });
 
 const yokaiDatabase = [
-    { id: 0, key: 'yk_0', emoji: '🦊', rarity: 'SSR', 
+    { id: 0, key: 'yk_0', emoji: '🦊', rarity: 'SSR', favorite: 0, springBonus: 0.15, expedBonus: { a: 0, g: 0.15, t: 0 }, 
       colors: { body: 0xffa502, blush: 0xff4757 }, 
       name: { zh: '九尾狐', 'zh-CN': '九尾狐', ja: '九尾の狐', ko: '구미호', en: 'Kitsune', es: 'Kitsune' }, affection: 0, unlocked: false, 
       trait: { zh: '尋寶 (靈石+15%)', 'zh-CN': '寻宝 (灵石+15%)', ja: '宝探し (霊石+15%)', ko: '보물찾기 (영석+15%)', en: 'Radar (Gem +15%)', es: 'Radar (Gemas +15%)' }, 
       lore: { zh: '曾是一位神靈的使者。', 'zh-CN': '曾是一位神灵的使者。', ja: 'かつて神の使いだった。', ko: '과거 신의 사자였다.', en: 'A divine messenger.', es: 'Un mensajero divino.' } },
       
-    { id: 1, key: 'yk_1', emoji: '🐸', rarity: 'R', 
+    { id: 1, key: 'yk_1', emoji: '🐸', rarity: 'R', favorite: 2, expedBonus: { a: 0, g: 0, t: 0.2 }, 
       colors: { body: 0x2ed573, blush: 0x1e90ff }, 
       name: { zh: '溫泉蛙', 'zh-CN': '温泉蛙', ja: '温泉カエル', ko: '온천 개구리', en: 'Frog', es: 'Rana' }, affection: 0, unlocked: false, 
       trait: { zh: '帶路 (時間-20%)', 'zh-CN': '带路 (时间-20%)', ja: '道案内 (時間-20%)', ko: '길잡이 (시간-20%)', en: 'Pathfinder (Time -20%)', es: 'Guía (Tiempo -20%)' }, 
       lore: { zh: '歌聲能維持水溫。', 'zh-CN': '歌声能维持水温。', ja: '歌声で湯温を保つ。', ko: '노래로 수온을 유지한다.', en: 'Song maintains heat.', es: 'Su canto calienta el agua.' } },
       
-    { id: 2, key: 'yk_2', emoji: '🐼', rarity: 'SR', 
+    { id: 2, key: 'yk_2', emoji: '🐼', rarity: 'SR', favorite: 3, expedBonus: { a: 0.3, g: 0, t: 0 }, 
       colors: { body: 0xf1f2f6, blush: 0x2f3542 }, 
       name: { zh: '竹熊貓', 'zh-CN': '竹熊猫', ja: 'パンダ', ko: '대나무 판다', en: 'Panda', es: 'Panda' }, affection: 0, unlocked: false, 
       trait: { zh: '滿載 (橡子+30%)', 'zh-CN': '满载 (橡子+30%)', ja: '大盛り (どんぐり+30%)', ko: '가득 (도토리+30%)', en: 'Hoarder (Acorn +30%)', es: 'Acaparador (Bellota +30%)' }, 
       lore: { zh: '為了讓毛皮蓬鬆而來。', 'zh-CN': '为了让毛皮蓬松而来。', ja: '毛並みをフワフワにするため。', ko: '털을 푹신하게 하려고 온다.', en: 'Bathes for fluffy fur.', es: 'Se baña para esponjar su pelaje.' } },
       
-    { id: 3, key: 'yk_3', emoji: '👻', rarity: 'R',
+    { id: 3, key: 'yk_3', emoji: '👻', rarity: 'R', favorite: 1, expedBonus: { a: 0.1, g: 0, t: 0.1 },
       colors: { body: 0xdfe6e9, blush: 0xa4b0be },
       name: { zh: '小幽靈', 'zh-CN': '小幽灵', ja: '子幽霊', ko: '꼬마 유령', en: 'Ghost', es: 'Fantasmita' }, affection: 0, unlocked: false,
       trait: { zh: '飄浮 (橡子+10%, 時間-10%)', 'zh-CN': '飘浮 (橡子+10%, 时间-10%)', ja: '浮遊 (どんぐり+10%, 時間-10%)', ko: '부유 (도토리+10%, 시간-10%)', en: 'Float (Acorn+10%, Time-10%)', es: 'Flotar (Bellota+10%, Tiempo-10%)' },
       lore: { zh: '常常飄過溫泉池底。', 'zh-CN': '常常飘过温泉池底。', ja: 'よく温泉の底を漂っている。', ko: '온천 바닥을 자주 떠다닌다.', en: 'Floats through floors.', es: 'Flota por el fondo de la piscina.' } },
 
     // ── 召喚限定妖怪（S級池）────────────────────────────────────────
-    { id: 4, key: 'yk_4', emoji: '🌸', rarity: 'SSR',
+    { id: 4, key: 'yk_4', emoji: '🌸', rarity: 'SSR', favorite: 0, springBonus: 0.2, expedBonus: { a: 0.2, g: 0.1, t: 0 },
       colors: { body: 0xff7eb3, blush: 0xfd79a8 },
       name: { zh: '櫻花精', 'zh-CN': '樱花精', ja: '桜精', ko: '벚꽃 정령', en: 'Sakura Spirit', es: 'Espíritu Sakura' }, affection: 0, unlocked: false,
       trait: { zh: '花語 (橡子+20%, 靈石+10%)', 'zh-CN': '花语 (橡子+20%, 灵石+10%)', ja: '花言葉 (どんぐり+20%, 霊石+10%)', ko: '꽃말 (도토리+20%, 영석+10%)', en: 'Bloom (Acorn+20%, Gem+10%)', es: 'Flor (Bellota+20%, Gema+10%)' },
       lore: { zh: '每逢春日，以花瓣雨治癒疲憊旅人。', 'zh-CN': '每逢春日，以花瓣雨治愈疲惫旅人。', ja: '春になると花びらの雨で旅人を癒す。', ko: '봄마다 꽃잎 비로 지친 나그네를 치유한다.', en: 'Each spring, heals travelers with a rain of petals.', es: 'Cada primavera sana viajeros con lluvia de pétalos.' } },
 
-    { id: 5, key: 'yk_5', emoji: '🐢', rarity: 'SR',
+    { id: 5, key: 'yk_5', emoji: '🐢', rarity: 'SR', favorite: 2, expedBonus: { a: 0.15, g: 0, t: 0.15 },
       colors: { body: 0x00b894, blush: 0x55efc4 },
       name: { zh: '玄武龜', 'zh-CN': '玄武龟', ja: '玄武の亀', ko: '현무 거북', en: 'Genbu Turtle', es: 'Tortuga Genbu' }, affection: 0, unlocked: false,
       trait: { zh: '長壽 (橡子+15%, 時間-15%)', 'zh-CN': '长寿 (橡子+15%, 时间-15%)', ja: '長寿 (どんぐり+15%, 時間-15%)', ko: '장수 (도토리+15%, 시간-15%)', en: 'Longevity (Acorn+15%, Time-15%)', es: 'Longevidad (Bellota+15%, Tiempo-15%)' },
       lore: { zh: '守護溫泉谷千年，步伐緩慢卻充滿智慧。', 'zh-CN': '守护温泉谷千年，步伐缓慢却充满智慧。', ja: '温泉谷を千年守ってきた、歩みは遅いが知恵に満ちている。', ko: '온천 계곡을 천 년간 지켜온 느리지만 지혜로운 존재.', en: 'Guarded Onsen Valley for a millennium — slow but wise.', es: 'Guardó el Valle Onsen por milenios, lento pero sabio.' } },
 
-    { id: 6, key: 'yk_6', emoji: '🦁', rarity: 'SSR',
+    { id: 6, key: 'yk_6', emoji: '🦁', rarity: 'SSR', favorite: 1, springBonus: 0.25, expedBonus: { a: 0.25, g: 0.15, t: 0 },
       colors: { body: 0xfdcb6e, blush: 0xe17055 },
       name: { zh: '雷獅', 'zh-CN': '雷狮', ja: '雷獅', ko: '뇌사자', en: 'Thunder Lion', es: 'León del Trueno' }, affection: 0, unlocked: false,
       trait: { zh: '閃電 (橡子+25%, 靈石+15%)', 'zh-CN': '闪电 (橡子+25%, 灵石+15%)', ja: '稲妻 (どんぐり+25%, 霊石+15%)', ko: '번개 (도토리+25%, 영석+15%)', en: 'Lightning (Acorn+25%, Gem+15%)', es: 'Rayo (Bellota+25%, Gema+15%)' },
       lore: { zh: '雨夜現身，為溫泉帶來天然電熱能量。', 'zh-CN': '雨夜现身，为温泉带来天然电热能量。', ja: '雨夜に現れ温泉に天然の電気エネルギーをもたらす。', ko: '비 오는 밤 온천에 천연 전기 에너지를 가져온다.', en: 'Appears on rainy nights bringing electric energy to the springs.', es: 'Aparece en noches lluviosas trayendo energía eléctrica.' } },
 
-    { id: 7, key: 'yk_7', emoji: '🐰', rarity: 'SR',
+    { id: 7, key: 'yk_7', emoji: '🐰', rarity: 'SR', favorite: 3, expedBonus: { a: 0, g: 0.2, t: 0 },
       colors: { body: 0xa29bfe, blush: 0x6c5ce7 },
       name: { zh: '月兔', 'zh-CN': '月兔', ja: '月の兎', ko: '달 토끼', en: 'Moon Rabbit', es: 'Conejo Lunar' }, affection: 0, unlocked: false,
       trait: { zh: '夜舞 (靈石+20%)', 'zh-CN': '夜舞 (灵石+20%)', ja: '夜舞 (霊石+20%)', ko: '밤춤 (영석+20%)', en: 'Night Dance (Gem+20%)', es: 'Danza Nocturna (Gema+20%)' },
       lore: { zh: '月圓之夜在水面起舞，令旅人忘憂。', 'zh-CN': '月圆之夜在水面起舞，令旅人忘忧。', ja: '満月の夜に水面で踊り旅人の悩みを忘れさせる。', ko: '보름달 밤 수면 위에서 춤추며 나그네의 걱정을 녹인다.', en: 'Dances on water under the full moon, washing away worries.', es: 'Baila sobre el agua en luna llena, disipando penas.' } },
 
-    { id: 8, key: 'yk_8', emoji: '🍄', rarity: 'R',
+    { id: 8, key: 'yk_8', emoji: '🍄', rarity: 'R', favorite: 2, expedBonus: { a: 0.1, g: 0, t: 0 },
       colors: { body: 0xe17055, blush: 0xfab1a0 },
       name: { zh: '蘑菇精', 'zh-CN': '蘑菇精', ja: 'キノコ精', ko: '버섯 정령', en: 'Mushroom Sprite', es: 'Duende Seta' }, affection: 0, unlocked: false,
       trait: { zh: '孢子 (橡子+10%)', 'zh-CN': '孢子 (橡子+10%)', ja: '胞子 (どんぐり+10%)', ko: '포자 (도토리+10%)', en: 'Spore (Acorn+10%)', es: 'Espora (Bellota+10%)' },
       lore: { zh: '喜歡在溫泉邊撒播快樂孢子，讓人心情大好。', 'zh-CN': '喜欢在温泉边撒播快乐孢子。', ja: '温泉そばに喜びの胞子を撒く。', ko: '온천 옆에 행복 포자를 뿌린다.', en: 'Scatters happy spores near the springs.', es: 'Dispersa esporas felices cerca de las aguas.' } },
 
-    { id: 9, key: 'yk_9', emoji: '🌊', rarity: 'R',
+    { id: 9, key: 'yk_9', emoji: '🌊', rarity: 'R', favorite: 1, expedBonus: { a: 0, g: 0, t: 0.15 },
       colors: { body: 0x74b9ff, blush: 0x0984e3 },
       name: { zh: '海龍童子', 'zh-CN': '海龙童子', ja: '海龍の子', ko: '바다 용 동자', en: 'Sea Dragon Child', es: 'Niño Dragón Mar' }, affection: 0, unlocked: false,
       trait: { zh: '水流 (時間-15%)', 'zh-CN': '水流 (时间-15%)', ja: '水流 (時間-15%)', ko: '수류 (시간-15%)', en: 'Tide (Time-15%)', es: 'Marea (Tiempo-15%)' },
@@ -192,6 +192,73 @@ const loginRewardTable = [
     { acorn:   0, gem: 15, icon: '💎', label: { zh:'15💎',  'zh-CN':'15💎',  ja:'15💎',  ko:'15💎',  en:'15💎',  es:'15💎'  } },
     { acorn: 500, gem: 30, icon: '🎁', label: { zh:'500🌰+30💎', 'zh-CN':'500🌰+30💎', ja:'500🌰+30💎', ko:'500🌰+30💎', en:'500🌰+30💎', es:'500🌰+30💎' } },
 ];
+
+// ── v1.0.94 妖怪資料輔助（純函式，測試會以標記擷取這一段）────────────────────────────
+// YOKAI_HELPERS_START
+// 點心：索引即 favorite 欄位值。要加新點心只需在這裡加一項（favorite 以 % SNACKS.length 折回）
+const SNACKS = [
+    { emoji: '🍡', name: { zh: '糰子', 'zh-CN': '团子', ja: 'だんご', ko: '경단', en: 'Dango', es: 'Dango' } },
+    { emoji: '🍼', name: { zh: '牛奶', 'zh-CN': '牛奶', ja: '牛乳', ko: '우유', en: 'Milk', es: 'Leche' } },
+    { emoji: '🍵', name: { zh: '抹茶', 'zh-CN': '抹茶', ja: '抹茶', ko: '말차', en: 'Matcha', es: 'Matcha' } },
+    { emoji: '🍙', name: { zh: '飯糰', 'zh-CN': '饭团', ja: 'おにぎり', ko: '주먹밥', en: 'Rice Ball', es: 'Onigiri' } }
+];
+// 最愛點心索引：data.js 的 favorite 欄位優先；沒有（或超出範圍）就以 id 決定性推出（不寫進存檔）
+function yokaiFavorite(y) {
+    if (!y) return 0;
+    if (Number.isInteger(y.favorite) && y.favorite >= 0 && y.favorite < SNACKS.length) return y.favorite;
+    let id = Number.isInteger(y.id) ? Math.abs(y.id) : 0;
+    return ((id * 7 + 3) >>> 0) % SNACKS.length;
+}
+function yokaiById(id) { for (let i = 0; i < yokaiDatabase.length; i++) if (yokaiDatabase[i].id === id) return yokaiDatabase[i]; return null; }
+// 溫泉 SSR 加成（橡子比例）：讀 data.js 的 springBonus 欄位；owned 是 ownedYokais 陣列（只取 id，數值一律查資料庫，舊存檔副本沒有欄位也沒關係）。上限 0.60（同舊版）
+function springBonusTotal(owned) {
+    let sum = 0;
+    (owned || []).forEach(o => { let y = yokaiById(o && o.id); if (y && typeof y.springBonus === 'number' && y.springBonus > 0) sum += y.springBonus; });
+    return Math.min(sum, 0.60);
+}
+// 遠征加成：讀 expedBonus { a: 橡子+, g: 靈石+, t: 時間- }；回傳乘數（與舊版逐項相加同值）
+function expedMults(team) {
+    let tMult = 1.0, aMult = 1.0, gMult = 1.0;
+    (team || []).forEach(o => {
+        let y = yokaiById(o && o.id), b = y && y.expedBonus; if (!b) return;
+        if (b.a) aMult += b.a; if (b.g) gMult += b.g; if (b.t) tMult -= b.t;
+    });
+    return { tMult: tMult, aMult: aMult, gMult: gMult };
+}
+// 來訪權重：備貨點心 = 該妖怪最愛 → 權重 2，其他 1（機率最多為原本的 2 倍，且永遠 < 2 倍）。stock 不是有效點心索引 → 全部 1
+function guestWeights(list, stock) {
+    let ok = Number.isInteger(stock) && stock >= 0 && stock < SNACKS.length;
+    return list.map(y => (ok && yokaiFavorite(y) === stock) ? 2 : 1);
+}
+// 依權重抽一隻（rnd 為 0..1 的亂數）
+function pickWeighted(list, weights, rnd) {
+    let tot = 0; weights.forEach(w => { tot += w; });
+    let r = rnd * tot;
+    for (let i = 0; i < list.length; i++) { r -= weights[i]; if (r < 0) return list[i]; }
+    return list[list.length - 1];
+}
+// 召喚池：gachaPool 內只保留資料庫真的有的 id；該稀有度沒有 → 改用資料庫內同稀有度全部；再沒有 → 全部 id。永遠回傳非空陣列（資料庫為空才回 [0]）
+function getGachaPool(rarity) {
+    let ids = yokaiDatabase.map(y => y.id), base = (typeof gachaPool !== 'undefined' && Array.isArray(gachaPool[rarity])) ? gachaPool[rarity] : [];
+    let p = base.filter(id => ids.indexOf(id) >= 0);
+    if (!p.length) p = yokaiDatabase.filter(y => y.rarity === rarity).map(y => y.id);
+    if (!p.length) p = ids;
+    return p.length ? p : [0];
+}
+// 點心泡泡：rnd1 < 0.4 → 直接是這隻妖怪的最愛；否則 rnd2 隨機挑一種（所以仍可能撞到最愛）
+function pickBubbleSnack(y, rnd1, rnd2) { return rnd1 < 0.4 ? yokaiFavorite(y) : Math.min(SNACKS.length - 1, Math.floor(rnd2 * SNACKS.length)); }
+// 點心結算：點對最愛 ❤️+2，否則 ❤️+1
+function snackReward(y, snackIdx) { let hit = snackIdx === yokaiFavorite(y); return { hit: hit, affection: hit ? 2 : 1 }; }
+// 讀取存檔的圖鑑陣列：每筆可帶 id（v1.0.94 起）；沒有 id 的舊存檔依陣列索引對應（索引＝舊版 id）。
+// 存檔比資料庫長/短、缺項、格式壞掉都不會丟例外；沒有紀錄的妖怪保持預設（未解鎖、好感 0、最愛未知）。fk＝已知最愛
+function applyDexSave(db, dex) {
+    let byId = {};
+    (Array.isArray(dex) ? dex : []).forEach((e, i) => { if (e && typeof e === 'object') byId[Number.isInteger(e.id) ? e.id : i] = e; });
+    db.forEach(y => { let e = byId[y.id]; if (e) { y.unlocked = !!e.unlocked; y.affection = (typeof e.affection === 'number' && isFinite(e.affection)) ? e.affection : 0; y.favKnown = !!e.fk; } });
+}
+// 存檔用圖鑑陣列（索引＝資料庫順序，長度隨資料庫成長；100 隻也一樣）
+function dexToSave(db) { return db.map(y => ({ id: y.id, unlocked: y.unlocked, affection: y.affection, fk: y.favKnown ? 1 : undefined })); }
+// YOKAI_HELPERS_END
 
 const itemDatabase = [
     { id: 'fence', emoji: '🪵', type: 'BASIC', price: 0, currency: 'FREE', isLight: false, isWall: true, 

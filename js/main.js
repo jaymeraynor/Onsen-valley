@@ -29,6 +29,8 @@ let offlineElapsedSec = 0, pendingOffline = null;
 // 往前撥時鐘仍可作弊，完整防護需要伺服器時間。
 let maxSeenTime = 0;
 let adState = adCapNormalize(null, Date.now()); // v1.0.71：今日獎勵廣告次數（台北日期；ads.js 的純函式）。舊存檔沒有此欄位 → 預設 0
+let quests = null;      // v1.0.94：每日三委託＋週里程碑狀態（quests.js；舊存檔沒有 → null，載入後由 questsSync 建立）
+let snackStock = { day: '', snack: -1 }; // v1.0.94：點心台今日備貨（day=台北日期；跨日自動失效）
 let curOffline = null;  // 目前離線收益彈窗：{ earned, doubled }
 const OFFLINE_MAX_SEC = 8 * 3600;
 let lastLoginDate   = null;   // 'Mon Apr 07 2026' (Date.toDateString)
@@ -2375,6 +2377,8 @@ function updateHTMLLang() {
     hText('hbtn-move',     t('btnMove'));
     hText('hbtn-time',     t('timeAuto'));
     hText('hbtn-gacha',    t('btnGacha'));
+    hText('hbtn-quests',   t('btnQuests'));
+    hText('hbtn-snack',    t('btnSnack'));
     hText('hud-save',      t('saving'));
     let cancel = hEl('hud-cancel'); if (cancel) hText('hud-cancel', t('btnCancel'));
     if (!activeExpedition) hText('hbtn-exped', t('btnExped'));
@@ -2574,7 +2578,7 @@ function showFloatingText(x, y, text, color, fontSize = '18px', isFixed = false,
 // --- [Phaser 面板共用元件] ---
 let panelPointers = new Map(); // pointer.id → downTime：從面板上按下的手勢，直到放開前都不交給世界處理
 let uiClickGuard = 0; // 按下面板按鈕後的短暫時間內，不讓同一次點擊穿透到世界
-function anyPanelOpen() { return !!(speedPanel || dexPanel || rosterPanel || settingsPanel || expedPanel || shopPanel); }
+function anyPanelOpen() { return !!(speedPanel || dexPanel || rosterPanel || settingsPanel || expedPanel || shopPanel || questPanel || snackPanel); }
 function closeAllPanels() {
     if (dexPanel) { dexPanel.destroy(true); dexPanel = null; }
     if (rosterPanel) { rosterPanel.destroy(true); rosterPanel = null; }
@@ -2582,6 +2586,8 @@ function closeAllPanels() {
     if (expedPanel) { expedPanel.destroy(true); expedPanel = null; }
     if (shopPanel) { shopPanel.destroy(true); shopPanel = null; }
     if (speedPanel) { speedPanel.destroy(true); speedPanel = null; }
+    if (questPanel) { questPanel.destroy(true); questPanel = null; }
+    if (snackPanel) { snackPanel.destroy(true); snackPanel = null; }
     uiClickGuard = performance.now() + 250;
 }
 // 新面板：container 放在鏡頭中心，子物件座標皆相對中心
@@ -2607,7 +2613,7 @@ function layoutPanels() {
         if (speedPanel.pool.state !== 'building' || pools.indexOf(speedPanel.pool) < 0) closeAllPanels();
         else if (performance.now() > (speedPanel.nextRefresh || 0)) { speedPanel.nextRefresh = performance.now() + 1000; speedPanel.needsRender = true; }
     }
-    [dexPanel, rosterPanel, settingsPanel, expedPanel, shopPanel, speedPanel].forEach(c => {
+    [dexPanel, rosterPanel, settingsPanel, expedPanel, shopPanel, speedPanel, questPanel, snackPanel].forEach(c => {
         if (!c || !c.active) return;
         if (c.needsRender || c.lastW !== W || c.lastH !== H) refreshPanel(c); else placePanel(c);
     });
@@ -3976,7 +3982,7 @@ function _startGame() { if (game) return game; game = new Phaser.Game(config); r
 })();
 
 let uiScore, uiPremium, uiPlayerLvl, uiQuest, uiMode, btnSettings, uiTime, btnTimeToggle, uiExpedTracker, uiBuildCancel, uiSaveSync;
-let speedPanel = null, dexPanel = null, shopPanel = null, expedPanel = null, rosterPanel = null, settingsPanel = null; // 皆為 container（鏡頭中心為原點）
+let questPanel = null, snackPanel = null, speedPanel = null, dexPanel = null, shopPanel = null, expedPanel = null, rosterPanel = null, settingsPanel = null; // 皆為 container（鏡頭中心為原點）
 let cursor;
 let soundWaterfall, soundDay, soundNight;
 
@@ -4437,7 +4443,10 @@ function create() {
                 lastFreeDrawDate = data.lastFreeDrawDate || null;
                 gachaPity      = data.gachaPity      || 0;
                 adState        = adCapNormalize(data.adState, Date.now());
-                yokaiDatabase.forEach((y, i) => { if (data.dex[i]) { y.unlocked = data.dex[i].unlocked; y.affection = data.dex[i].affection; } });
+                quests         = (data.quests && typeof data.quests === 'object') ? data.quests : null; // 舊存檔沒有 → 之後 questsSync 以新種子建立
+                snackStock     = (data.snackStock && qIsKey(data.snackStock.day) && Number.isInteger(data.snackStock.snack)) ? { day: data.snackStock.day, snack: data.snackStock.snack } : { day: '', snack: -1 };
+                // v1.0.94：圖鑑存檔可對應妖怪 id（entry.id；舊存檔沒有 id → 依陣列索引）。資料庫變長/變短、缺項都不會壞；fk＝已知最愛
+                applyDexSave(yokaiDatabase, data.dex);
                 mapSeed = (typeof data.mapSeed === 'number') ? data.mapSeed : null; // old saves: new seed picked in generateNewMap, saved from now on
                 generateNewMap();
                 // v1.0.73：舊存檔（terrainVersion < 3）一次性遷移到「小起始區 + 北側山脈」；失敗（例外）就整個載入失敗 → 不動舊存檔
@@ -4636,7 +4645,8 @@ function create() {
         finalizeSpacingMigration();
         finalizeTerrainMigration();
         settleNpcs(); // v1.0.69：載入的存檔若有池/覆蓋格蓋在 NPC 出生格上，立刻挪開
-        updateUI();
+        questsSync(); // v1.0.94：對齊今天的委託（同日同組；跨日換新；新存檔/舊存檔建立種子並立即存檔）
+        updateUI(); refreshQuestDot();
         updateHTMLLang();
         let loginShown = checkDailyLogin();
         offlineReadyAt = performance.now() + 800;
@@ -4889,8 +4899,8 @@ function create() {
                 locked: !yokai.unlocked,
                 stroke: yokai.unlocked ? rarityColor(yokai.rarity) : 0x4a5278,
                 name: yokai.unlocked ? yokai.name[currentLang] : '???', nameColor: '#55efc4',
-                tag: `❤️ ${yokai.affection}/3`, tagColor: '#ff9fb2',
-                desc: yokai.unlocked ? (yokai.affection >= 3 ? yokai.lore[currentLang] : '(❤️ 3)') : '...'
+                tag: `❤️ ${Math.min(3, yokai.affection)}/3`, tagColor: '#ff9fb2',
+                desc: yokai.unlocked ? ((yokai.favKnown ? t('dexFav', SNACKS[yokaiFavorite(yokai)].emoji + SNACKS[yokaiFavorite(yokai)].name[currentLang]) + '\n' : '') + (yokai.affection >= 3 ? yokai.lore[currentLang] : '(❤️ 3)')) : '...'
             })
         }));
     }
@@ -4908,6 +4918,140 @@ function create() {
             })
         }));
     }
+
+
+    // ── v1.0.94 每日三委託＋每週里程碑 / 妖怪喜好點心台 ─────────────────────────
+    // 狀態純邏輯在 js/quests.js（questEnsure / questBump / questClaim / questReroll / questChestOpen）；這裡只負責接線、入帳與面板。
+    // 入帳一律「先更新狀態（claimed / chestOpened / rerolled）再發獎，成功後立刻存檔」→ 連點、重試、重整都不會重複領。
+    function questCtxNow() {
+        let act = pools.filter(p => p.state === 'active'), maxL = act.reduce((m, p) => Math.max(m, p.level), 1);
+        return { level: playerLevel, pools: act.length, maxPoolLevel: maxL, yieldPerGuest: Math.floor(getYield(maxL) * GUEST_YIELD_MULT) };
+    }
+    function questsSync() { // 對齊到今天（台北日期）；跨日換新委託、跨週清章數。有變動就立刻存檔，避免重開前又用不同進度重抽
+        if (!isGameLoaded) return null;
+        let r = questEnsure(quests, Date.now(), questCtxNow(), (Math.random() * 4294967296) >>> 0);
+        quests = r.state;
+        if (r.newDay || r.newWeek) saveGameData(true);
+        return r;
+    }
+    function snackStockToday() { return (snackStock && snackStock.day === taipeiDateKey(Date.now())) ? snackStock.snack : -1; }
+    function refreshQuestDot() {
+        let tut = tutorialStep >= 5;
+        hShow('hbtn-quests', tut); hShow('hbtn-snack', tut);
+        let b = hEl('hbtn-quests'), dot = b && b.querySelector('.hbadge-dot');
+        if (dot) dot.style.display = (tut && quests && questHasClaimable(quests)) ? '' : 'none';
+    }
+    function questsTick() { // 每 2 秒：跨日/跨週就換新；更新紅點與面板
+        if (!isGameLoaded) return;
+        if (!quests || quests.day !== taipeiDateKey(Date.now()) || quests.week !== questWeekKey(Date.now())) questsSync();
+        refreshQuestDot();
+        if (questPanel && questPanel.active && questPanel.day !== (quests && quests.day)) questPanel.needsRender = true;
+    }
+    function questBumpT(type, n) {
+        if (!isGameLoaded) return;
+        questsSync();
+        let r = questBump(quests, type, n); quests = r.state;
+        if (r.completed.length) showFloatingText(selfRef.scale.width / 2, 130, t('qbToastDone'), '#ffeaa7', '18px', true);
+        refreshQuestDot();
+        if (questPanel && questPanel.active) questPanel.needsRender = true;
+    }
+    const QB_KEY = { serve: 'qbServe', acorn: 'qbAcorn', build: 'qbBuild', snack: 'qbSnack', gacha: 'qbGacha', decor: 'qbDecor' };
+    const QB_ICON = { serve: '🧖', acorn: '🌰', build: '🔨', snack: '🍡', gacha: '✨', decor: '🏮' };
+    function qbRewardTxt(r) { return [r.a ? r.a + '🌰' : '', r.g ? r.g + '💎' : ''].filter(Boolean).join(' '); }
+    function grantReward(r) { score += r.a; premiumCoin += r.g; updateUI(); }
+    function doQuestClaim(i) {
+        questsSync();
+        let r = questClaim(quests, i);
+        if (!r.ok) { if (questPanel && questPanel.active) questPanel.needsRender = true; return false; }
+        quests = r.state; grantReward(r.reward);
+        showFloatingText(selfRef.scale.width / 2, 100, '+' + qbRewardTxt(r.reward), '#ffeaa7', '22px', true);
+        saveGameData(true); refreshQuestDot();
+        if (questPanel && questPanel.active) questPanel.needsRender = true;
+        return true;
+    }
+    function applyChest(doubled) { // watchAd 的 apply：回傳 false 代表沒發獎（本週已開 / 章數不足）
+        questsSync();
+        let r = questChestOpen(quests, doubled, questCtxNow());
+        if (!r.ok) return false;
+        quests = r.state; grantReward(r.reward);
+        showFloatingText(selfRef.scale.width / 2, 100, t('qbToastChest') + ' +' + qbRewardTxt(r.reward), '#ffeaa7', '22px', true);
+        refreshQuestDot(); return true;
+    }
+    function openQuestPanel() {
+        if (questPanel) { closeAllPanels(); return; }
+        closeAllPanels(); questsSync();
+        questPanel = mountPanel(newPanel(), renderQuests);
+    }
+    function renderQuests(c) {
+        questsSync();
+        let W = selfRef.scale.width, headH = 48, pad = 12, rowH = 68, gap = 6, dw = Math.min(440, Math.floor(W * 0.94)), s = quests || questBlank(0);
+        let dh = 3 + headH + pad + 3 * (rowH + gap) + 30 + 8 + 44 + 8 + 34 + pad + 3;
+        c.panelW = dw; c.panelH = dh; c.day = s.day;
+        let f = panelFrame(c, dw, dh, t('qbTitle'), { head: UI.teal, headH: headH });
+        let left = -dw / 2 + 3 + pad, rowW = dw - 6 - pad * 2, y0 = f.bodyTop + pad, canAd = adCapCan(adState, 'questreroll', Date.now());
+        for (let i = 0; i < 3; i++) {
+            let q = s.list[i], y = y0 + i * (rowH + gap) + rowH / 2;
+            pRect(c, 0, y, rowW, rowH, UI.navyLt).setStrokeStyle(2, q && q.claimed ? 0x3a4378 : 0x5b6aa8);
+            if (!q) continue;
+            let prog = questProgress(s, i), done = prog >= q.target, bx = left + rowW - 42, tx = left + 46, tw = rowW - 46 - 96;
+            pText(c, left + 24, y, QB_ICON[q.type], { fontSize: '26px' }).setOrigin(0.5);
+            pText(c, tx, y - 17, t(QB_KEY[q.type], q.target), { fontSize: '15px', fill: q.claimed ? UI.dim : UI.cream, wordWrap: { width: tw, useAdvancedWrap: true }, maxLines: 2 }).setOrigin(0, 0.5);
+            pRect(c, tx + tw / 2, y + 8, tw, 7, 0x0f1530).setStrokeStyle(1, 0x3a4378);
+            if (prog > 0) pRect(c, tx + (tw * prog / q.target) / 2, y + 8, tw * prog / q.target, 7, done ? 0x55efc4 : 0xf6c453);
+            pText(c, tx, y + 24, (q.target >= 1000 ? Math.min(prog, q.target) : prog) + '/' + q.target + '　' + qbRewardTxt(q.reward), { fontSize: '12px', fill: UI.goldTxt }).setOrigin(0, 0.5);
+            pBtn(c, bx, y - 14, 80, 32, q.claimed ? t('qbClaimed') : (done ? t('qbClaim') : t('qbDoing')), { fill: done && !q.claimed ? UI.green : UI.wood, enabled: done && !q.claimed, fontSize: '14px', onClick: () => doQuestClaim(i) });
+            let canRe = !s.rerolled && !q.claimed && !done;
+            pBtn(c, bx, y + 20, 80, 22, s.rerolled ? t('qbRerollUsed') : t('qbReroll'), { fill: UI.wood, textColor: UI.goldTxt, enabled: canRe && canAd.ok, fontSize: '11px', onClick: () => {
+                watchAd('questreroll', () => {
+                    questsSync(); let r = questReroll(quests, i, questCtxNow()); if (!r.ok) return false;
+                    quests = r.state; showFloatingText(selfRef.scale.width / 2, 100, t('qbToastRerolled'), '#55efc4', '18px', true); refreshQuestDot(); return true;
+                }).then(() => { if (questPanel === c && c.active) c.needsRender = true; });
+            } });
+        }
+        let y = y0 + 3 * (rowH + gap) + 15, shown = Math.min(s.stamps, QUEST_WEEK_STAMPS);
+        pText(c, 0, y, t('qbWeek', shown, QUEST_WEEK_STAMPS) + '　' + '★'.repeat(shown) + '☆'.repeat(QUEST_WEEK_STAMPS - shown), { fontSize: '15px', fill: UI.goldTxt }).setOrigin(0.5);
+        y += 15 + 8 + 22;
+        let ready = questChestReady(s), cw = (rowW - 8) / 2, label = s.chestOpened ? t('qbChestDone') : (ready ? t('qbChest') : t('qbChestWait', QUEST_WEEK_STAMPS));
+        if (s.chestOpened || !ready) pBtn(c, 0, y, rowW, 40, label, { fill: UI.wood, enabled: false, fontSize: '14px' });
+        else {
+            let adOk = adCapCan(adState, 'chestx2', Date.now()).ok, cr = questChestReward(questCtxNow());
+            pBtn(c, left + cw / 2, y, cw, 40, t('qbChest') + '\n' + qbRewardTxt(cr), { fill: UI.green, fontSize: '13px', onClick: () => { questsSync(); if (applyChest(false)) saveGameData(true); if (questPanel === c && c.active) c.needsRender = true; } });
+            pBtn(c, left + cw * 1.5 + 8, y, cw, 40, t('qbChestAd') + '\n' + qbRewardTxt({ a: cr.a * 2, g: cr.g * 2 }), { fill: UI.wood, textColor: UI.goldTxt, enabled: adOk, fontSize: '13px', onClick: () => {
+                watchAd('chestx2', () => applyChest(true)).then(() => { if (questPanel === c && c.active) c.needsRender = true; });
+            } });
+        }
+        y += 20 + 8 + 15;
+        pText(c, 0, y, t('qbReset') + '\n' + t('qbRerollHint'), { fontSize: '10px', fill: UI.dim, align: 'center', fontStyle: 'normal', wordWrap: { width: rowW } }).setOrigin(0.5);
+    }
+    function openSnackPanel() {
+        if (snackPanel) { closeAllPanels(); return; }
+        closeAllPanels();
+        snackPanel = mountPanel(newPanel(), renderSnack);
+    }
+    function renderSnack(c) {
+        let W = selfRef.scale.width, headH = 48, pad = 12, rowH = 54, gap = 6, dw = Math.min(420, Math.floor(W * 0.94)), cur = snackStockToday();
+        let dh = 3 + headH + pad + 24 + 6 + SNACKS.length * (rowH + gap) + 36 + pad + 3;
+        c.panelW = dw; c.panelH = dh;
+        let f = panelFrame(c, dw, dh, t('snTitle'), { head: UI.wood, headH: headH });
+        let left = -dw / 2 + 3 + pad, rowW = dw - 6 - pad * 2, y = f.bodyTop + pad + 12;
+        pText(c, 0, y, cur >= 0 ? t('snSet', SNACKS[cur].emoji + SNACKS[cur].name[currentLang]) : t('snToday'), { fontSize: '16px', fill: UI.goldTxt }).setOrigin(0.5);
+        y += 12 + 6;
+        SNACKS.forEach((sn, i) => {
+            let yy = y + i * (rowH + gap) + rowH / 2, sel = cur === i;
+            let favs = yokaiDatabase.filter(yk => yk.favKnown && yokaiFavorite(yk) === i).map(yk => yk.emoji).join('');
+            pRect(c, 0, yy, rowW, rowH, UI.navyLt).setStrokeStyle(sel ? 3 : 2, sel ? 0x55efc4 : 0x3a4378);
+            pText(c, left + 28, yy, sn.emoji, { fontSize: '30px' }).setOrigin(0.5);
+            pText(c, left + 58, yy - 11, sn.name[currentLang], { fontSize: '16px' }).setOrigin(0, 0.5);
+            pText(c, left + 58, yy + 12, t('snFavs', favs || t('snUnknown')), { fontSize: '12px', fill: UI.dim, fontStyle: 'normal', wordWrap: { width: rowW - 58 - 96 } }).setOrigin(0, 0.5);
+            pBtn(c, left + rowW - 46, yy, 80, 34, sel ? '✓' : t('snPick'), { fill: sel ? UI.green : UI.wood, fontSize: '13px', onClick: () => {
+                snackStock = sel ? { day: '', snack: -1 } : { day: taipeiDateKey(Date.now()), snack: i }; // 再點一次＝取消備貨
+                saveGameData(true); if (snackPanel === c && c.active) c.needsRender = true;
+            } });
+        });
+        pText(c, 0, y + SNACKS.length * (rowH + gap) + 16, t('snHint'), { fontSize: '11px', fill: UI.dim, align: 'center', fontStyle: 'normal', wordWrap: { width: rowW } }).setOrigin(0.5);
+    }
+    setInterval(questsTick, 2000); // 不用 Phaser 計時器：低幀率/背景分頁時 scene 時間會變慢，紅點與跨日換新仍要準時
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) questsTick(); });
 
     // ── v1.0.71 獎勵廣告：所有廣告點共用 ────────────────────────────────
     function adToast(str, color) { showFloatingText(selfRef.scale.width / 2, 80, str, color || '#ff7675', '18px', true); }
@@ -5051,19 +5195,7 @@ function create() {
         let selectedTeam = [], available = ownedYokais.filter(y => y.state === 'idle');
 
         function calcExped() {
-            let tMult = 1.0, aMult = 1.0, gMult = 1.0;
-            selectedTeam.forEach(y => {
-                if(y.id===0) gMult+=0.15;
-                if(y.id===1) tMult-=0.20;
-                if(y.id===2) aMult+=0.30;
-                if(y.id===3) { aMult+=0.10; tMult-=0.10; }
-                if(y.id===4) { aMult+=0.20; gMult+=0.10; } // 櫻花精
-                if(y.id===5) { aMult+=0.15; tMult-=0.15; } // 玄武龜
-                if(y.id===6) { aMult+=0.25; gMult+=0.15; } // 雷獅 SSR
-                if(y.id===7) gMult+=0.20;                   // 月兔
-                if(y.id===8) aMult+=0.10;                   // 蘑菇精
-                if(y.id===9) tMult-=0.15;                   // 海龍童子
-            });
+            let { tMult, aMult, gMult } = expedMults(selectedTeam); // v1.0.94：改讀 data.js 的 expedBonus 欄位（數值與舊版逐項相同）
             return { fTime: Math.max(1, Math.floor(baseTime * tMult)), fAcorn: Math.floor(baseAcorn * aMult), fGem: Math.floor(baseGem * gMult) };
         }
 
@@ -5169,8 +5301,8 @@ function create() {
         try { saveData = {
             tutorialStep: tutorialStep, lastSaveTime: (maxSeenTime = Math.max(maxSeenTime, Date.now())), maxSeenTime: maxSeenTime,
             score: score, premiumCoin: premiumCoin, playerLevel: playerLevel, playerExp: playerExp, questStats: questStats, currentQuest: currentQuest, ownedYokais: ownedYokais, unlockedIslands: unlockedIslands, mapSeed: mapSeed, terrainVersion: 3, landBought: landBought, terrainOverrides: terrainOverrides, layoutVer: layoutVer,
-            lastLoginDate, loginStreak, lastFreeDrawDate, gachaPity, adState,
-            dex: yokaiDatabase.map(y => ({ unlocked: y.unlocked, affection: y.affection })),
+            lastLoginDate, loginStreak, lastFreeDrawDate, gachaPity, adState, quests, snackStock,
+            dex: dexToSave(yokaiDatabase), // 以陣列保存（索引＝資料庫順序，長度隨資料庫成長），另記 id 與已知最愛 fk；舊存檔（無 id/fk）讀入時依索引對應
             unlockedTiles: (() => { let coords = []; for (let y = 0; y < gridSize; y++) for (let x = 0; x < gridSize; x++) if (mapData[y][x].unlocked) coords.push([x, y]); return coords; })(),
             pools: pools.map(p => ({ x: p.gridX, y: p.gridY, lvl: p.level, state: p.state, timeLeft: p.timeLeft, total: p.totalBuildTime, occ: p.occupants, res: p.reserved, nextLevel: p.nextLevel, max: p.maxOccupants, crowded: p.crowded ? 1 : undefined })),
             decors: decors.map(d => ({ id: d.itemId, x: d.gx, y: d.gy, lvl: d.level, isWall: d.isWall, crowded: d.crowded ? 1 : undefined })),
@@ -5320,7 +5452,7 @@ function create() {
                 decors.push({ itemId: activeShopItem.id, graphics: obj, light: light, gx: clickGx, gy: clickGy, isWall: activeShopItem.isWall, level: 1 });
             }
             questStats.decorCount++; invalidateRoutes();
-            selfRef.checkQuests();
+            selfRef.checkQuests(); questBumpT('decor', 1);
         } else { activeShopItem = null; hShow('hud-cancel', false); refreshBuildBtn(); showFloatingText(p.worldX, p.worldY, t('toastNoFunds'), '#ff7675'); }
     }
 
@@ -5731,7 +5863,7 @@ function create() {
                 if (userSettings.vfx) {
                     if (!targetPool.emitter) { targetPool.emitter = selfRef.add.particles(sx, sy+14, 'steamTexture', { speed:{min:5,max:20}, angle:{min:250,max:290}, scale:{start:0.5,end:1.5}, alpha:{start:0.6,end:0}, lifespan:2500, frequency:400, blendMode:'ADD' }).setDepth(targetPool.depthLevel+0.05); } else { targetPool.emitter.start(); targetPool.emitter.visible = true; }
                 }
-                let expGain = targetPool.level * 50; selfRef.addExp(expGain); questStats.buildCount++; selfRef.checkQuests();
+                let expGain = targetPool.level * 50; selfRef.addExp(expGain); questStats.buildCount++; selfRef.checkQuests(); questBumpT('build', 1);
                 showFloatingText(p.worldX, p.worldY, t('toastActivated', expGain), '#55efc4'); return; 
             }
             if (targetPool && targetPool.state === 'building') {
@@ -5995,7 +6127,8 @@ function create() {
         if (!startTile) return;
         let pathIn = startTile.path, spawnEpoch = routeEpoch;
         
-        let dbEntry = Phaser.Utils.Array.GetRandom(yokaiDatabase);
+        // v1.0.94：點心台備貨 = 某妖怪的最愛 → 該妖怪權重 2（機率最多為原本的 2 倍）；沒備貨＝原本的均勻隨機
+        let dbEntry = pickWeighted(yokaiDatabase, guestWeights(yokaiDatabase, snackStockToday()), Math.random());
         if (!dbEntry.unlocked) {
             dbEntry.unlocked = true;
             let unlockUI = selfRef.add.text(0, 0, t('msgUnlock') + dbEntry.emoji, { fontFamily: UI_FONT, fontStyle: 'bold', fontSize: '24px', fill: '#f6c453', stroke: '#1a0f08', strokeThickness: 4, backgroundColor: 'rgba(21,26,51,0.9)', padding: 10, align: 'center', wordWrap: { width: Math.floor(selfRef.scale.width * 0.9) } }).setOrigin(0.5).setDepth(2000);
@@ -6025,19 +6158,27 @@ function create() {
                 let reqChance = 0.10 * GUEST_YIELD_MULT; // v1.0.72：客人變少 2.2 倍 → 泡泡機率同比提高（每分鐘泡泡數與舊版相近）
                 if (tutorialStep === 2 && !liveBubbles.some(b => b.active && b.visible)) reqChance = 1.0;
                 if(Math.random() < reqChance) { 
-                    let isMilk = Math.random() > 0.5;
+                    // v1.0.94：4 種點心；40% 直接是這隻妖怪的最愛，其餘隨機（所以有時也會剛好撞到最愛）。點對 ❤️+2、否則 ❤️+1
+                    let fav = yokaiFavorite(dbEntry), snackIdx = pickBubbleSnack(dbEntry, Math.random(), Math.random());
                     // v1.0.61：無白底，改柔和深色陰影 + 輕微上下晃；點擊範圍用明確放大的 hit Rectangle（44x44）
-                    affectionBubble = selfRef.add.text(targetPool.screenX, targetPool.screenY - 50, isMilk ? '🍼' : '🍡', {fontSize:'24px', padding:{x:5,y:5}}).setOrigin(0.5).setDepth(2000);
+                    affectionBubble = selfRef.add.text(targetPool.screenX, targetPool.screenY - 50, SNACKS[snackIdx].emoji, {fontSize:'24px', padding:{x:5,y:5}}).setOrigin(0.5).setDepth(2000);
                     affectionBubble.setShadow(0, 2, 'rgba(0,0,0,0.55)', 4, false, true);
                     affectionBubble.setInteractive(new Phaser.Geom.Rectangle(affectionBubble.width / 2 - 22, affectionBubble.height / 2 - 22, 44, 44), Phaser.Geom.Rectangle.Contains);
                     { let bub = affectionBubble, bobTw = selfRef.tweens.add({ targets: bub, y: bub.y - 3, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
                       bub.once('destroy', () => { if (bobTw) bobTw.remove(); }); }
                     liveBubbles = liveBubbles.filter(b => b.active); liveBubbles.push(affectionBubble);
+                    let bubbleUsed = false; // 冪等：同一個泡泡只算一次（連點 / 同幀重複事件）
                     affectionBubble.on('pointerdown', () => {
+                        if (bubbleUsed) return; bubbleUsed = true;
                         affectionBubble.setVisible(false);
-                        
-                        dbEntry.affection++; score += 50; updateUI(); 
-                        showFloatingText(targetPool.screenX, targetPool.screenY - 60, '❤️', '#ff7675'); 
+                        let sr = snackReward(dbEntry, snackIdx), hit = sr.hit;
+                        dbEntry.affection += sr.affection; score += 50; updateUI(); 
+                        showFloatingText(targetPool.screenX, targetPool.screenY - 60, hit ? '❤️❤️' : '❤️', '#ff7675'); 
+                        if (hit) {
+                            questBumpT('snack', 1);
+                            if (!dbEntry.favKnown) { dbEntry.favKnown = true; showFloatingText(selfRef.scale.width / 2, 120, t('toastFavFound', dbEntry.name[currentLang], SNACKS[fav].emoji + SNACKS[fav].name[currentLang]), '#ff9fb2', '20px', true); saveGameData(true); }
+                            else showFloatingText(targetPool.screenX, targetPool.screenY - 80, t('toastSnackHit'), '#ff9fb2', '16px');
+                        }
                         
                         if (dbEntry.affection >= 3 && !ownedYokais.find(y => y.id === dbEntry.id)) {
                             ownedYokais.push({ ...dbEntry, level: 1, state: 'idle' });
@@ -6132,13 +6273,7 @@ function create() {
                         
                         envBonus = Math.min(envBonus, 0.50);
                         // SSR trait bonus: owned SSR yokai passively boost pool yield
-                        let ssrBonus = 0;
-                        ownedYokais.forEach(y => {
-                            if (y.id===0) ssrBonus += 0.15;  // 九尾狐 gem bonus — translated to acorn here
-                            if (y.id===4) ssrBonus += 0.20;  // 櫻花精
-                            if (y.id===6) ssrBonus += 0.25;  // 雷獅
-                        });
-                        ssrBonus = Math.min(ssrBonus, 0.60);
+                        let ssrBonus = springBonusTotal(ownedYokais); // v1.0.94：改讀 data.js 的 springBonus 欄位（0.15/0.20/0.25，上限 0.60，與舊版相同）
                         let totalBonus = Math.min(envBonus + ssrBonus, 0.90);
                         let baseYield = getYield(targetPool.level); let finalYield = Math.floor(baseYield * (1 + totalBonus) * GUEST_YIELD_MULT); // v1.0.72：× 2.2 補償泡湯變長；popup / score / exp 都用這個入帳值
 
@@ -6149,7 +6284,7 @@ function create() {
                         
                         showFloatingText(targetPool.screenX, targetPool.screenY - 40, popupText, popupColor, popupSize);
 
-                        questStats.yokaiServed++; selfRef.checkQuests(); 
+                        questStats.yokaiServed++; selfRef.checkQuests(); questBumpT('serve', 1); questBumpT('acorn', finalYield); 
                         // v1.0.66：離場沿避障路線走回出口（池格為允許起點），路線被擋/無路就原地淡出，絕不穿越溫泉池
                         const fadeAway = (up) => {
             if (!yokai.active) return;
@@ -6297,9 +6432,7 @@ function create() {
         const CYCLE_SEC = SOAK_MS_BASE / 1000 + WALK_SEC_EST, SPAWN_CAP = 1 / 1.5, OFFLINE_RATE = 0.5;
         let active = pools.filter(p => p.state === 'active');
         if (active.length === 0) return 0;
-        let ssrBonus = 0;
-        ownedYokais.forEach(y => { if (y.id===0) ssrBonus += 0.15; if (y.id===4) ssrBonus += 0.20; if (y.id===6) ssrBonus += 0.25; });
-        ssrBonus = Math.min(ssrBonus, 0.60);
+        let ssrBonus = springBonusTotal(ownedYokais);
         let rawRate = 0, guestRate = 0;
         active.forEach(p => {
             let envBonus = 0;
@@ -6423,7 +6556,7 @@ function create() {
                 let rarity;
                 if (gachaPity >= 10) { rarity = 'SSR'; gachaPity = 0; }
                 else { let roll = Math.random() * 100; rarity = roll < 3 ? 'SSR' : roll < 23 ? 'SR' : 'R'; if (rarity === 'SSR') gachaPity = 0; }
-                let pool = (typeof gachaPool !== 'undefined' && gachaPool[rarity]) ? gachaPool[rarity] : [0];
+                let pool = getGachaPool(rarity); // v1.0.94：只取資料庫真有的 id，空就退回同稀有度/全部
                 let targetId = pool[Math.floor(Math.random() * pool.length)];
                 let yokai = yokaiDatabase.find(y => y.id === targetId);
                 if (!yokai) yokai = yokaiDatabase[Math.floor(Math.random() * yokaiDatabase.length)]; // fallback
@@ -6439,7 +6572,7 @@ function create() {
                 }
                 results.push({ ...yokai, _wasUnlocked: wasUnlocked, _refund: refund }); // shallow copy avoids mutating DB ref
             }
-            updateUI();
+            updateUI(); questBumpT('gacha', count);
             doGachaDraw(results);
     }
     window.GameAPI = {
@@ -6450,6 +6583,8 @@ function create() {
         openShop:     () => btnShopUI.emit('pointerdown'),
         openRoster:   () => btnRosterUI.emit('pointerdown'),
         openFriend:   () => btnFriend.emit('pointerdown'),
+        openQuests:   () => { if (isGameLoaded && tutorialStep >= 5) openQuestPanel(); },
+        openSnack:    () => { if (isGameLoaded && tutorialStep >= 5) openSnackPanel(); },
         toggleTime:   () => btnTimeToggle.emit('pointerdown'),
         topup:        () => { if (!DEBUG_MODE || !isGameLoaded) return; premiumCoin += 50; updateUI(); showFloatingText(selfRef.scale.width/2, 80, '+50 💎', '#81ecec', '18px', true); },
         cancelBuild:  () => { if (!isGameLoaded) return; activeShopItem = null; setPoolPlacing(false); hShow('hud-cancel', false); updateUI(); },
@@ -6528,7 +6663,7 @@ function create() {
             gachaRun(count);
         },
     };
-    ['openSettings','openDex','openShop','openRoster','openFriend','toggleTime','toggleBuild','cancelBuild','openExped','openGacha','gachaDraw','topup'].forEach(k => {
+    ['openSettings','openDex','openShop','openRoster','openFriend','openQuests','openSnack','toggleTime','toggleBuild','cancelBuild','openExped','openGacha','gachaDraw','topup'].forEach(k => {
         let f = window.GameAPI[k];
         window.GameAPI[k] = (...a) => { if (hudBlocked()) return; return f(...a); };
     });
