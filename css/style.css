@@ -1,7 +1,10 @@
+/* 源泉圓體 2 TW（SIL OFL 1.1，子集化；見 fonts/OFL.txt） */
+@font-face { font-family: "GenSen Rounded 2 TW"; font-weight: 400; font-style: normal; font-display: swap; src: url('../fonts/GenSenRounded2TW-R.subset.woff?v=1.0.93') format('woff'); }
+@font-face { font-family: "GenSen Rounded 2 TW"; font-weight: 700; font-style: normal; font-display: swap; src: url('../fonts/GenSenRounded2TW-B.subset.woff?v=1.0.93') format('woff'); }
 /* ═══════════════════════════════════════════════════════════
    Onsen Valley — 手繪溫泉 UI
    深漆木底、木牌/漆牌按鈕（圓角 + 柔和漸層與陰影）、金 (#f6c453) / 朱紅 (#d8432e) 點綴
-   字型只用系統字型
+   字型：源泉圓體子集 + 系統字型回落
    ═══════════════════════════════════════════════════════════ */
 :root {
     --navy: #3b2414; --navy2: #5a3a22; --navy-dk: #24150b;
@@ -9,7 +12,7 @@
     --verm: #d8432e; --verm-dk: #7d1f14;
     --wood: #8a5a2b; --wood-dk: #2a1a10;
     --teal: #1f8f86; --cream: #f4ecd8; --dim: #c9b79a;
-    --ui-font: "Noto Sans TC","PingFang TC","Microsoft JhengHei","Hiragino Sans","Yu Gothic","Malgun Gothic",system-ui,sans-serif;
+    --ui-font: "GenSen Rounded 2 TW","Noto Sans TC","PingFang TC","Microsoft JhengHei","Hiragino Sans","Yu Gothic","Malgun Gothic",system-ui,sans-serif;
     --icon: 32px;       /* 64px 圖示縮小顯示 */
     --col-top: 108px;   /* 左右按鈕欄的起點（要在資源/時間牌子下方） */
 }

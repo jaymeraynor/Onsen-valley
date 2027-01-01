@@ -2542,7 +2542,7 @@ hText('loading-status', t('loadStatus'));
 hText('loading-enter', t('loadEnter'));
 
 // --- [UI 配色 / 字型：深漆木底 + 金邊 + 朱紅/木色標題] ---
-const UI_FONT = '"Noto Sans TC","PingFang TC","Microsoft JhengHei","Hiragino Sans","Yu Gothic","Malgun Gothic",system-ui,sans-serif';
+const UI_FONT = '"GenSen Rounded 2 TW","Noto Sans TC","PingFang TC","Microsoft JhengHei","Hiragino Sans","Yu Gothic","Malgun Gothic",system-ui,sans-serif';
 const UI = {
     navy: 0x3b2414, navyLt: 0x5a3a22, navyDk: 0x24150b,
     gold: 0xf6c453, goldDk: 0x8a6a1f, verm: 0xd8432e, vermDk: 0x7d1f14,
@@ -2852,7 +2852,7 @@ const ART_RES = 2;
 const ART_S = 1 / ART_RES;
 // --- [部件骨架動畫] 只有 YK_RIGS 內有部件美術的妖怪使用；其餘妖怪維持舊的單張精靈 ---
 // 部件由 192x184 原畫布裁出：x,y=左上角、p=旋轉軸（畫布座標）；陣列順序即由後到前的繪製順序。
-const PX_SPRITE_VER = { npc_doudou: '1.0.91', npc_doudou_walk: '1.0.91' }; // 個別貼圖版本（同檔名換新圖時只升這幾張的 ?v=，未列出者維持 '1.0.72'，避免全部玩家重抓）
+const PX_SPRITE_VER = { npc_doudou: '1.0.91', npc_doudou_walk: '1.0.91', pool_lv1: '1.0.93', pool_lv2: '1.0.93', pool_lv3: '1.0.93', pool_lv4: '1.0.93', pool_lv5: '1.0.93', pool_lv1_sunk: '1.0.93', pool_lv2_sunk: '1.0.93', pool_lv3_sunk: '1.0.93', pool_lv4_sunk: '1.0.93', pool_lv5_sunk: '1.0.93', fence_lv1: '1.0.93', fence_lv2: '1.0.93', fence_lv3: '1.0.93', lantern: '1.0.93', torii: '1.0.93', construct_site: '1.0.93', construct_site_sunk: '1.0.93', path: '1.0.93' }; // 個別貼圖版本（同檔名換新圖時只升這幾張的 ?v=，未列出者維持 '1.0.72'，避免全部玩家重抓）；v1.0.93 場景建築換寫實材質 Q 版 3D 畫風（同檔名換圖，只升這幾張）
 const YK_RIG_VER = '1.0.72';
 const YK_RIGS = { 0: { base: [96, 184], baseW: 100, parts: [
     { n: 'tail_back', x: 67, y: 0, w: 68, h: 97, p: [113, 106] },
@@ -3963,7 +3963,17 @@ const config = {
     },
     scene: { preload: preload, create: create, update: update }
 };
-const game = new Phaser.Game(config);
+// v1.0.93：等字型（源泉圓體 R/B）載入後才建立 Phaser.Game，畫布文字才不會先用回落字再閃換。
+// 只啟動一次：_startGame 以 game 是否已存在為旗標；逾時（3 秒）/ 載入失敗 / 無 document.fonts 皆照常啟動（用回落字）。
+let game = null; // 全域 game 在啟動前為 null（檔內其他處一律用 this.game / scene.game，不直接引用此全域）
+function _startGame() { if (game) return game; game = new Phaser.Game(config); return game; }
+(function () {
+    const f = document.fonts;
+    if (!f || !f.load) { _startGame(); return; }
+    const t = setTimeout(_startGame, 3000);
+    const done = () => { clearTimeout(t); _startGame(); };
+    Promise.all([f.load('400 16px "GenSen Rounded 2 TW"'), f.load('700 16px "GenSen Rounded 2 TW"')]).then(done, done);
+})();
 
 let uiScore, uiPremium, uiPlayerLvl, uiQuest, uiMode, btnSettings, uiTime, btnTimeToggle, uiExpedTracker, uiBuildCancel, uiSaveSync;
 let speedPanel = null, dexPanel = null, shopPanel = null, expedPanel = null, rosterPanel = null, settingsPanel = null; // 皆為 container（鏡頭中心為原點）
