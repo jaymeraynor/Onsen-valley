@@ -2852,7 +2852,7 @@ const ART_RES = 2;
 const ART_S = 1 / ART_RES;
 // --- [部件骨架動畫] 只有 YK_RIGS 內有部件美術的妖怪使用；其餘妖怪維持舊的單張精靈 ---
 // 部件由 192x184 原畫布裁出：x,y=左上角、p=旋轉軸（畫布座標）；陣列順序即由後到前的繪製順序。
-const PX_SPRITE_VER = { npc_doudou: '1.0.91', npc_doudou_walk: '1.0.91' }; // 個別貼圖版本（同檔名換新圖時只升這幾張的 ?v=，未列出者維持 '1.0.72'，避免全部玩家重抓）
+const PX_SPRITE_VER = { npc_doudou: '1.0.91', npc_doudou_walk: '1.0.91', pool_lv1: '1.0.93', pool_lv2: '1.0.93', pool_lv3: '1.0.93', pool_lv4: '1.0.93', pool_lv5: '1.0.93', pool_lv1_sunk: '1.0.93', pool_lv2_sunk: '1.0.93', pool_lv3_sunk: '1.0.93', pool_lv4_sunk: '1.0.93', pool_lv5_sunk: '1.0.93', fence_lv1: '1.0.93', fence_lv2: '1.0.93', fence_lv3: '1.0.93', lantern: '1.0.93', torii: '1.0.93', construct_site: '1.0.93', construct_site_sunk: '1.0.93', path: '1.0.93' }; // 個別貼圖版本（同檔名換新圖時只升這幾張的 ?v=，未列出者維持 '1.0.72'，避免全部玩家重抓）；v1.0.93 場景建築換寫實材質 Q 版 3D 畫風（同檔名換圖，只升這幾張）
 const YK_RIG_VER = '1.0.72';
 const YK_RIGS = { 0: { base: [96, 184], baseW: 100, parts: [
     { n: 'tail_back', x: 67, y: 0, w: 68, h: 97, p: [113, 106] },
