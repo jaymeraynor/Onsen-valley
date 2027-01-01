@@ -4444,7 +4444,7 @@ function create() {
                 gachaPity      = data.gachaPity      || 0;
                 adState        = adCapNormalize(data.adState, Date.now());
                 quests         = (data.quests && typeof data.quests === 'object') ? data.quests : null; // 舊存檔沒有 → 之後 questsSync 以新種子建立
-                snackStock     = (data.snackStock && qIsKey(data.snackStock.day) && Number.isInteger(data.snackStock.snack)) ? { day: data.snackStock.day, snack: data.snackStock.snack } : { day: '', snack: -1 };
+                snackStock     = (data.snackStock && qIsKey(data.snackStock.day) && Number.isInteger(data.snackStock.snack) && data.snackStock.snack >= 0 && data.snackStock.snack < SNACKS.length) ? { day: data.snackStock.day, snack: data.snackStock.snack } : { day: '', snack: -1 };
                 // v1.0.94：圖鑑存檔可對應妖怪 id（entry.id；舊存檔沒有 id → 依陣列索引）。資料庫變長/變短、缺項都不會壞；fk＝已知最愛
                 applyDexSave(yokaiDatabase, data.dex);
                 mapSeed = (typeof data.mapSeed === 'number') ? data.mapSeed : null; // old saves: new seed picked in generateNewMap, saved from now on
@@ -4925,7 +4925,18 @@ function create() {
     // 入帳一律「先更新狀態（claimed / chestOpened / rerolled）再發獎，成功後立刻存檔」→ 連點、重試、重整都不會重複領。
     function questCtxNow() {
         let act = pools.filter(p => p.state === 'active'), maxL = act.reduce((m, p) => Math.max(m, p.level), 1);
-        return { level: playerLevel, pools: act.length, maxPoolLevel: maxL, yieldPerGuest: Math.floor(getYield(maxL) * GUEST_YIELD_MULT) };
+        return { level: playerLevel, pools: act.length, maxPoolLevel: maxL, yieldPerGuest: Math.floor(getYield(maxL) * GUEST_YIELD_MULT), canBuild: questCanBuild(), canGacha: questCanGacha() };
+    }
+    // 委託可達成性（v1.0.94 r1）：只用來「決定抽哪些類型」，當日清單存檔後不再因此改變
+    function questCanBuild() { // 有施工中/待啟用/待升級的池、或可升級的池、或還有空地可蓋
+        if (pools.some(p => p.state !== 'active' && p.state !== 'waiting_demolish')) return true;
+        if (pools.some(p => p.state === 'active' && p.level < POOL_MAX_LEVEL && playerLevel >= unlockLevels[p.level + 1])) return true;
+        if (playerLevel < unlockLevels[1] || !mapData) return false;
+        for (let y = 0; y < gridSize; y++) { let row = mapData[y]; if (!row) continue; for (let x = 0; x < gridSize; x++) { let tl = row[x]; if (tl && tl.unlocked && tl.status === 0) return true; } }
+        return false;
+    }
+    function questCanGacha() { // 召喚池可用，且（今日免費還沒用 / 廣告額度還有 / 靈石夠單抽）
+        return gachaReady() && (lastFreeDrawDate !== new Date().toDateString() || adCapCan(adState, 'freedraw', Date.now()).ok || premiumCoin >= 10);
     }
     function questsSync() { // 對齊到今天（台北日期）；跨日換新委託、跨週清章數。有變動就立刻存檔，避免重開前又用不同進度重抽
         if (!isGameLoaded) return null;
@@ -4946,6 +4957,7 @@ function create() {
         if (!quests || quests.day !== taipeiDateKey(Date.now()) || quests.week !== questWeekKey(Date.now())) questsSync();
         refreshQuestDot();
         if (questPanel && questPanel.active && questPanel.day !== (quests && quests.day)) questPanel.needsRender = true;
+        if (snackPanel && snackPanel.active && snackPanel.day !== taipeiDateKey(Date.now())) snackPanel.needsRender = true; // 點心台開著跨日：重新渲染，不顯示昨天的勾選
     }
     function questBumpT(type, n) {
         if (!isGameLoaded) return;
@@ -5000,10 +5012,13 @@ function create() {
             if (prog > 0) pRect(c, tx + (tw * prog / q.target) / 2, y + 8, tw * prog / q.target, 7, done ? 0x55efc4 : 0xf6c453);
             pText(c, tx, y + 24, (q.target >= 1000 ? Math.min(prog, q.target) : prog) + '/' + q.target + '　' + qbRewardTxt(q.reward), { fontSize: '12px', fill: UI.goldTxt }).setOrigin(0, 0.5);
             pBtn(c, bx, y - 14, 80, 32, q.claimed ? t('qbClaimed') : (done ? t('qbClaim') : t('qbDoing')), { fill: done && !q.claimed ? UI.green : UI.wood, enabled: done && !q.claimed, fontSize: '14px', onClick: () => doQuestClaim(i) });
-            let canRe = !s.rerolled && !q.claimed && !done;
+            let canRe = !s.rerolled && !q.claimed && !done && questRerollCan(s, i, questCtxNow());
             pBtn(c, bx, y + 20, 80, 22, s.rerolled ? t('qbRerollUsed') : t('qbReroll'), { fill: UI.wood, textColor: UI.goldTxt, enabled: canRe && canAd.ok, fontSize: '11px', onClick: () => {
+                let day0 = s.day, type0 = q.type; // 看廣告前記下「哪一天、第幾格、哪種委託」；回呼時任一不同（跨午夜 / 已被換掉）就取消、不扣額度
                 watchAd('questreroll', () => {
-                    questsSync(); let r = questReroll(quests, i, questCtxNow()); if (!r.ok) return false;
+                    questsSync();
+                    if (!quests || quests.day !== day0 || !quests.list[i] || quests.list[i].type !== type0) { adToast(t('qbRerollStale')); return false; }
+                    let r = questReroll(quests, i, questCtxNow()); if (!r.ok) return false;
                     quests = r.state; showFloatingText(selfRef.scale.width / 2, 100, t('qbToastRerolled'), '#55efc4', '18px', true); refreshQuestDot(); return true;
                 }).then(() => { if (questPanel === c && c.active) c.needsRender = true; });
             } });
@@ -5031,20 +5046,21 @@ function create() {
     function renderSnack(c) {
         let W = selfRef.scale.width, headH = 48, pad = 12, rowH = 54, gap = 6, dw = Math.min(420, Math.floor(W * 0.94)), cur = snackStockToday();
         let dh = 3 + headH + pad + 24 + 6 + SNACKS.length * (rowH + gap) + 36 + pad + 3;
-        c.panelW = dw; c.panelH = dh;
+        c.panelW = dw; c.panelH = dh; c.day = taipeiDateKey(Date.now());
         let f = panelFrame(c, dw, dh, t('snTitle'), { head: UI.wood, headH: headH });
         let left = -dw / 2 + 3 + pad, rowW = dw - 6 - pad * 2, y = f.bodyTop + pad + 12;
         pText(c, 0, y, cur >= 0 ? t('snSet', SNACKS[cur].emoji + SNACKS[cur].name[currentLang]) : t('snToday'), { fontSize: '16px', fill: UI.goldTxt }).setOrigin(0.5);
         y += 12 + 6;
         SNACKS.forEach((sn, i) => {
             let yy = y + i * (rowH + gap) + rowH / 2, sel = cur === i;
-            let favs = yokaiDatabase.filter(yk => yk.favKnown && yokaiFavorite(yk) === i).map(yk => yk.emoji).join('');
+            let favL = yokaiDatabase.filter(yk => yk.favKnown && yokaiFavorite(yk) === i), favs = favL.slice(0, 6).map(yk => yk.emoji).join('') + (favL.length > 6 ? ' +' + (favL.length - 6) : ''); // 最多預覽 6 隻，其餘顯示 +N
             pRect(c, 0, yy, rowW, rowH, UI.navyLt).setStrokeStyle(sel ? 3 : 2, sel ? 0x55efc4 : 0x3a4378);
             pText(c, left + 28, yy, sn.emoji, { fontSize: '30px' }).setOrigin(0.5);
             pText(c, left + 58, yy - 11, sn.name[currentLang], { fontSize: '16px' }).setOrigin(0, 0.5);
             pText(c, left + 58, yy + 12, t('snFavs', favs || t('snUnknown')), { fontSize: '12px', fill: UI.dim, fontStyle: 'normal', wordWrap: { width: rowW - 58 - 96 } }).setOrigin(0, 0.5);
             pBtn(c, left + rowW - 46, yy, 80, 34, sel ? '✓' : t('snPick'), { fill: sel ? UI.green : UI.wood, fontSize: '13px', onClick: () => {
-                snackStock = sel ? { day: '', snack: -1 } : { day: taipeiDateKey(Date.now()), snack: i }; // 再點一次＝取消備貨
+                let curNow = snackStockToday(); // 點擊當下重新取「今天」的備貨（面板可能是昨天開的）：只有今天已備這一種才取消
+                snackStock = curNow === i ? { day: '', snack: -1 } : { day: taipeiDateKey(Date.now()), snack: i }; // 再點一次＝取消備貨
                 saveGameData(true); if (snackPanel === c && c.active) c.needsRender = true;
             } });
         });
@@ -6170,13 +6186,14 @@ function create() {
                     let bubbleUsed = false; // 冪等：同一個泡泡只算一次（連點 / 同幀重複事件）
                     affectionBubble.on('pointerdown', () => {
                         if (bubbleUsed) return; bubbleUsed = true;
+                        questsSync(); // 先對齊今天（跨日時這裡會存檔）；之後的 questBumpT 不會再在半套狀態下存檔
                         affectionBubble.setVisible(false);
                         let sr = snackReward(dbEntry, snackIdx), hit = sr.hit;
                         dbEntry.affection += sr.affection; score += 50; updateUI(); 
                         showFloatingText(targetPool.screenX, targetPool.screenY - 60, hit ? '❤️❤️' : '❤️', '#ff7675'); 
                         if (hit) {
                             questBumpT('snack', 1);
-                            if (!dbEntry.favKnown) { dbEntry.favKnown = true; showFloatingText(selfRef.scale.width / 2, 120, t('toastFavFound', dbEntry.name[currentLang], SNACKS[fav].emoji + SNACKS[fav].name[currentLang]), '#ff9fb2', '20px', true); saveGameData(true); }
+                            if (!dbEntry.favKnown) { dbEntry.favKnown = true; showFloatingText(selfRef.scale.width / 2, 120, t('toastFavFound', dbEntry.name[currentLang], SNACKS[fav].emoji + SNACKS[fav].name[currentLang]), '#ff9fb2', '20px', true); }
                             else showFloatingText(targetPool.screenX, targetPool.screenY - 80, t('toastSnackHit'), '#ff9fb2', '16px');
                         }
                         
@@ -6185,6 +6202,7 @@ function create() {
                             selfRef.cameras.main.flash(300, 255, 255, 100, 0.4);
                             showFloatingText(selfRef.scale.width/2, 150, `🎉 ${dbEntry.name[currentLang]}！`, '#f1c40f', '28px', true);
                         }
+                        saveGameData(true); // v1.0.94 r1：好感、最愛、委託計數、入隊都更新完才存「一次」（不會存到好感已達標卻還沒入隊的半套狀態）
                         selfRef.time.delayedCall(50, () => { if(affectionBubble) { affectionBubble.destroy(); affectionBubble = null; } });
                     });
                     selfRef.time.delayedCall(Math.min(8000, soakMs - 3000), () => { if(affectionBubble && affectionBubble.active) { affectionBubble.destroy(); affectionBubble = null; } });
@@ -6549,17 +6567,17 @@ function create() {
     window.hudRelabel = () => { if (isGameLoaded) { updateHTMLLang(); updateUI(); } }; // 圖示載入失敗時重套標籤
     // 私有：實際抽卡（不扣靈石）。廣告免費抽只能由 watchAd 確認看完並記次後呼叫，不對外公開
     function gachaRun(count) {
-            // 執行抽卡
+            // v1.0.94 r1：SSR/SR/R 任一稀有度沒有可召喚妖怪（或資料庫為空）→ 不抽、回傳 false（呼叫端已先檢查，資源/免費次數/保底都不動）
+            if (!gachaReady()) { if (selfRef) showFloatingText(selfRef.scale.width/2, 80, t('gachaUnavailable'), '#ff7675', '18px', true); return false; }
             let results = [];
             for (let i = 0; i < count; i++) {
                 gachaPity++;
                 let rarity;
                 if (gachaPity >= 10) { rarity = 'SSR'; gachaPity = 0; }
                 else { let roll = Math.random() * 100; rarity = roll < 3 ? 'SSR' : roll < 23 ? 'SR' : 'R'; if (rarity === 'SSR') gachaPity = 0; }
-                let pool = getGachaPool(rarity); // v1.0.94：只取資料庫真有的 id，空就退回同稀有度/全部
+                let pool = getGachaPool(rarity); // v1.0.94：資料驅動（rarity＋gacha:false 排除＋gachaPool 覆寫）；gachaReady 已保證非空
                 let targetId = pool[Math.floor(Math.random() * pool.length)];
-                let yokai = yokaiDatabase.find(y => y.id === targetId);
-                if (!yokai) yokai = yokaiDatabase[Math.floor(Math.random() * yokaiDatabase.length)]; // fallback
+                let yokai = yokaiById(targetId);
                 let wasUnlocked = yokai.unlocked;
                 yokai.unlocked = true;
                 if (!yokai.affection || yokai.affection < 3) yokai.affection = 3; // dex shows lore at 3
@@ -6574,6 +6592,7 @@ function create() {
             }
             updateUI(); questBumpT('gacha', count);
             doGachaDraw(results);
+            return true;
     }
     window.GameAPI = {
         toggleBuild:  () => uiMode.emit('pointerdown'),
@@ -6642,13 +6661,15 @@ function create() {
         // 看廣告免費單抽（每天 1 次）：看完才抽，抽卡規則（保底、重複退還）與一般相同，只是不扣靈石
         gachaAd: () => {
             if (!isGameLoaded) return;
+            if (!gachaReady()) { adToast(t('gachaUnavailable')); return; } // 看廣告「之前」就攔下，不白看
             watchAd('freedraw', () => {
                 if (hudBlocked()) return false;
-                gachaRun(1); return true;
+                return gachaRun(1) === true;
             }).then(() => refreshGachaAd());
         },
         gachaDraw: (count, isFree = false) => {
             if (!isGameLoaded) return;
+            if (!gachaReady()) { showFloatingText(selfRef.scale.width/2, 80, t('gachaUnavailable'), '#ff7675', '18px', true); return; } // 不扣靈石、不動免費次數與保底
             let today = new Date().toDateString();
             if (isFree) {
                 if (lastFreeDrawDate === today) { showFloatingText(selfRef.scale.width/2, 80, t('loginDone'), '#ff7675', '18px', true); return; }
@@ -6660,7 +6681,7 @@ function create() {
                 if (premiumCoin < cost) { showFloatingText(selfRef.scale.width/2, 80, t('gachaNoGems'), '#ff7675', '18px', true); return; }
                 premiumCoin -= cost; updateUI();
             }
-            gachaRun(count);
+            gachaRun(count); // 上面已先驗 gachaReady，這裡必定成功
         },
     };
     ['openSettings','openDex','openShop','openRoster','openFriend','openQuests','openSnack','toggleTime','toggleBuild','cancelBuild','openExped','openGacha','gachaDraw','topup'].forEach(k => {

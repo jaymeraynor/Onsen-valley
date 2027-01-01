@@ -98,11 +98,12 @@ const Ads = (function () {
             try {
                 ov = document.createElement('div');
                 ov.className = 'ad-overlay';
-                ov.innerHTML = '<div class="ad-box"><div class="ad-tag">測試廣告</div>' +
-                    '<div class="ad-sub">這是模擬廣告，沒有任何真實內容</div>' +
+                let L = k => (typeof t === 'function') ? t(k) : k; // 六語（走 main.js 的 t()；字串在 data.js）
+                ov.innerHTML = '<div class="ad-box"><div class="ad-tag">' + L('adTestTag') + '</div>' +
+                    '<div class="ad-sub">' + L('adTestSub') + '</div>' +
                     '<div class="ad-count" id="ad-count">3</div>' +
-                    '<div class="ad-hint2">倒數結束後自動發放獎勵</div>' +
-                    '<button type="button" class="hbtn hbtn-gray ad-close">✕ 關閉</button></div>';
+                    '<div class="ad-hint2">' + L('adTestHint') + '</div>' +
+                    '<button type="button" class="hbtn hbtn-gray ad-close">' + L('adTestClose') + '</button></div>';
                 ov.querySelector('.ad-close').addEventListener('click', () => finish(false));
                 document.body.appendChild(ov);
                 let cnt = ov.querySelector('#ad-count');

@@ -34,10 +34,16 @@ function questWeekKey(ms) {
     return taipeiDateKey(shifted - TAIPEI_OFFSET_MS - ((dow + 6) % 7) * 86400000);
 }
 
-// ctx（玩家進度）：{ level, pools(營業中的池數), maxPoolLevel, yieldPerGuest(最高等池每位客人的基本橡子) }；缺值一律保守
+// ctx（玩家進度）：{ level, pools(營業中的池數), maxPoolLevel, yieldPerGuest(最高等池每位客人的基本橡子), canBuild(目前有可蓋/可升級/施工中的池), canGacha(目前還能召喚：免費/廣告/靈石任一) }；缺值一律保守（false / 0）
 function questCtx(c) {
     c = c || {};
-    return { level: qInt(c.level, 1, 999, 1), pools: qInt(c.pools, 0, 999, 0), maxPoolLevel: qInt(c.maxPoolLevel, 1, 999, 1), yieldPerGuest: qInt(c.yieldPerGuest, 1, 1e9, 30) };
+    return { level: qInt(c.level, 1, 999, 1), pools: qInt(c.pools, 0, 999, 0), maxPoolLevel: qInt(c.maxPoolLevel, 1, 999, 1), yieldPerGuest: qInt(c.yieldPerGuest, 1, 1e9, 30), canBuild: c.canBuild === true, canGacha: c.canGacha === true };
+}
+// 依目前狀態「做得到」的類型（v1.0.94 r1）：接待/橡子/最愛點心需要營業中的池；建造需要可蓋或可升級；召喚需要還有召喚手段；
+// 擺裝飾永遠做得到（籬笆免費）＝保證永遠可達成的安全預設 → 候選永遠非空
+function questEligible(ctx) {
+    ctx = questCtx(ctx);
+    return QUEST_TYPES.filter(ty => ty === 'decor' || ((ty === 'serve' || ty === 'acorn' || ty === 'snack') ? ctx.pools > 0 : ty === 'build' ? ctx.canBuild : ty === 'gacha' ? ctx.canGacha : false));
 }
 // 目標數值：依進度、並且封頂在「短時間內可達成」的範圍內（1–3 分鐘量級）
 function questTarget(type, ctx) {
@@ -67,7 +73,7 @@ function questMake(type, ctx, start) { return { type: type, target: questTarget(
 
 function questBlank(seed) {
     let c = {}; QUEST_TYPES.forEach(k => { c[k] = 0; });
-    return { v: 1, seed: seed >>> 0, day: '', week: '', counters: c, list: [], rerolled: false, stamps: 0, chestOpened: false, chestDoubled: false };
+    return { v: 1, seed: seed >>> 0, day: '', week: '', counters: c, list: [], n: QUEST_PER_DAY, rerolled: false, stamps: 0, chestOpened: false, chestDoubled: false };
 }
 // 存檔 / 壞資料 → 乾淨狀態（舊存檔沒有 quests → 空白；缺欄位補預設；不信任型別）。seedFallback 只在沒有有效 seed 時使用
 function questNormalize(raw, seedFallback) {
@@ -84,14 +90,15 @@ function questNormalize(raw, seedFallback) {
             s.list.push({ type: q.type, target: qInt(q.target, 1, 1e9, 1), start: qInt(q.start, 0, 1e12, 0), reward: { a: qInt(rw.a, 0, 1e7, 0), g: qInt(rw.g, 0, 1e5, 0) }, claimed: !!q.claimed });
         });
     }
+    s.n = qInt(raw.n, 1, QUEST_PER_DAY, QUEST_PER_DAY); // 當日「應有」幾條（生成當下做得到的類型可能不足 3 種）：只有資料壞到少於 n 才補
     s.rerolled = !!raw.rerolled; s.stamps = qInt(raw.stamps, 0, 9999, 0); s.chestOpened = !!raw.chestOpened; s.chestDoubled = !!raw.chestDoubled;
     return s;
 }
-// 當天的 3 條：由 (seed, day) 決定，與呼叫次數、Math.random 無關。type 不重複
+// 當天的 ≤3 條：由 (seed, day) 洗牌決定順序，再取「目前做得到」的前 3 種（與呼叫次數、Math.random 無關）。type 不重複、永遠至少 1 條
 function questGenerate(seed, day, ctx, counters) {
-    let rng = qRng(qHash(String(seed >>> 0) + '|' + day)), types = QUEST_TYPES.slice();
+    let rng = qRng(qHash(String(seed >>> 0) + '|' + day)), types = QUEST_TYPES.slice(), ok = questEligible(ctx);
     for (let i = types.length - 1; i > 0; i--) { let j = Math.floor(rng() * (i + 1)); let tmp = types[i]; types[i] = types[j]; types[j] = tmp; }
-    return types.slice(0, QUEST_PER_DAY).map(ty => questMake(ty, ctx, counters ? counters[ty] : 0));
+    return types.filter(ty => ok.indexOf(ty) >= 0).slice(0, QUEST_PER_DAY).map(ty => questMake(ty, ctx, counters ? counters[ty] : 0));
 }
 // 對齊到 now：跨日換新委託並清當日計數、跨週清章數與寶箱；同日（含重整/重開）完全不變。
 // 裝置時間被往回調（今天 < 存檔的 day / week）→ 什麼都不重置也不重抽，回傳 clock:true。回傳 { state, clock, newDay, newWeek }
@@ -101,10 +108,11 @@ function questEnsure(raw, nowMs, ctx, seedFallback) {
     if (s.week !== wk) { s.week = wk; s.stamps = 0; s.chestOpened = false; s.chestDoubled = false; out.newWeek = true; }
     if (s.day !== today) {
         s.day = today; QUEST_TYPES.forEach(k => { s.counters[k] = 0; });
-        s.list = questGenerate(s.seed, today, ctx, s.counters); s.rerolled = false; out.newDay = true;
-    } else if (s.list.length < QUEST_PER_DAY) { // 壞掉/缺項的當日資料：以同一 (seed, day) 補齊，仍是確定性的
+        s.list = questGenerate(s.seed, today, ctx, s.counters); s.n = s.list.length; s.rerolled = false; out.newDay = true;
+    } else if (s.list.length < s.n) { // 壞掉/缺項的當日資料（少於生成時記下的條數 n）：以同一 (seed, day) 補齊，仍是確定性的。完好的當日清單一律不再變動（重整/重開不會變）
         let full = questGenerate(s.seed, today, ctx, { serve: 0, acorn: 0, build: 0, snack: 0, gacha: 0, decor: 0 });
-        full.forEach(q => { if (s.list.length < QUEST_PER_DAY && !s.list.some(x => x.type === q.type)) s.list.push(q); });
+        full.forEach(q => { if (s.list.length < s.n && !s.list.some(x => x.type === q.type)) s.list.push(q); });
+        if (!s.list.length) s.list.push(questMake('decor', ctx, 0)); // 安全預設：擺裝飾永遠做得到
     }
     return out;
 }
@@ -127,10 +135,16 @@ function questClaim(raw, i) {
     return { ok: true, state: s, reward: { a: q.reward.a, g: q.reward.g } };
 }
 // 換一條（看廣告）：每天一次；只能換「未完成且未領」的。新類型取自目前 3 條之外的類型（確定性：seed+day+槽位）
+// 候選 = 目前做得到、且不在目前清單內的類型（可用 questRerollCan 在看廣告「之前」先確認，避免白看）
+function questRerollPool(s, ctx) { let used = s.list.map(x => x.type), ok = questEligible(ctx); return QUEST_TYPES.filter(ty => used.indexOf(ty) < 0 && ok.indexOf(ty) >= 0); }
+function questRerollCan(raw, i, ctx) {
+    let s = questNormalize(raw, 0), q = s.list[i];
+    return !(s.rerolled || !q || q.claimed || questDone(s, i)) && questRerollPool(s, ctx).length > 0;
+}
 function questReroll(raw, i, ctx) {
     let s = questNormalize(raw, 0), q = s.list[i];
     if (s.rerolled || !q || q.claimed || questDone(s, i)) return { ok: false, state: s };
-    let used = s.list.map(x => x.type), pool = QUEST_TYPES.filter(ty => used.indexOf(ty) < 0);
+    let pool = questRerollPool(s, ctx);
     if (!pool.length) return { ok: false, state: s };
     let rng = qRng(qHash(String(s.seed >>> 0) + '|' + s.day + '|reroll|' + i)), ty = pool[Math.floor(rng() * pool.length)];
     s.list[i] = questMake(ty, ctx, s.counters[ty]); s.rerolled = true;
