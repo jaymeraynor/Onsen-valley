@@ -5,8 +5,8 @@
 
 // ADCAP_START
 // 純函式：不碰 DOM / window / localStorage，可在 node 以 new Function 執行（測試擷取此段）
-const AD_LIMITS = { total: 12, speedup: 5, freedraw: 1, shopgem: 3, offline2x: 12 };
-const AD_PLACEMENTS = ['offline2x', 'speedup', 'freedraw', 'shopgem'];
+const AD_LIMITS = { total: 12, speedup: 5, freedraw: 1, shopgem: 3, offline2x: 12, questreroll: 1, chestx2: 1 }; // v1.0.94：委託換一條（每天 1 次）、週寶箱雙倍（每週只能開一次，另由存檔旗標把關）
+const AD_PLACEMENTS = ['offline2x', 'speedup', 'freedraw', 'shopgem', 'questreroll', 'chestx2'];
 const TAIPEI_OFFSET_MS = 8 * 3600 * 1000; // 固定 UTC+8，不依裝置時區
 
 // 台北日期鍵 'YYYY-MM-DD'（以 UTC 方法計算，與裝置時區無關）
@@ -98,11 +98,12 @@ const Ads = (function () {
             try {
                 ov = document.createElement('div');
                 ov.className = 'ad-overlay';
-                ov.innerHTML = '<div class="ad-box"><div class="ad-tag">測試廣告</div>' +
-                    '<div class="ad-sub">這是模擬廣告，沒有任何真實內容</div>' +
+                let L = k => (typeof t === 'function') ? t(k) : k; // 六語（走 main.js 的 t()；字串在 data.js）
+                ov.innerHTML = '<div class="ad-box"><div class="ad-tag">' + L('adTestTag') + '</div>' +
+                    '<div class="ad-sub">' + L('adTestSub') + '</div>' +
                     '<div class="ad-count" id="ad-count">3</div>' +
-                    '<div class="ad-hint2">倒數結束後自動發放獎勵</div>' +
-                    '<button type="button" class="hbtn hbtn-gray ad-close">✕ 關閉</button></div>';
+                    '<div class="ad-hint2">' + L('adTestHint') + '</div>' +
+                    '<button type="button" class="hbtn hbtn-gray ad-close">' + L('adTestClose') + '</button></div>';
                 ov.querySelector('.ad-close').addEventListener('click', () => finish(false));
                 document.body.appendChild(ov);
                 let cnt = ov.querySelector('#ad-count');
